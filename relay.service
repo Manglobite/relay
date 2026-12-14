@@ -1,0 +1,22 @@
+[Unit]
+Description=Relay SOCKS5 gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=relay
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/relay
+ExecStart=/usr/local/bin/relay -db /var/lib/relay/relay.db
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

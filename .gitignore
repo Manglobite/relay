@@ -1,0 +1,37 @@
+# Build artifacts
+/bin/
+/relay
+/relay.exe
+*.test
+
+# Runtime data and databases (may contain access credentials)
+/data/
+*.db
+*.db-*
+*.db-shm
+*.db-wal
+*.sqlite*
+*.log
+
+# Local secrets and overrides
+*.env
+.env.*
+!.env.example
+
+# Backups
+*.bak
+*.bak.*
+*~
+
+# Coverage and profiles
+coverage.out
+*.out
+*.prof
+
+# Editors and OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo

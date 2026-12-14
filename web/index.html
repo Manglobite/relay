@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relay — шлюз SOCKS5</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="route" viewBox="0 0 24 24"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M7.5 6H18a3 3 0 0 1 0 6H6a3 3 0 0 0 0 6h10.5"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 5v6h-6M4 19v-6h6M4.6 9a8 8 0 0 1 15.3 2M4.1 13a8 8 0 0 0 15.3 2"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="nodes" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h1m-1 10h1"/></symbol>
+    <symbol id="direct" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="blocked" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="edit" viewBox="0 0 24 24"><path d="m4 16 13-13a1.5 1.5 0 0 1 2 0l2 2a1.5 1.5 0 0 1 0 2L8 20l-5 1 1-5Zm11-11 4 4"/></symbol>
+    <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3m4 0-1 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1L5 6m5 4v7m4-7v7"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+  </svg>
+
+  <header class="topbar">
+    <div class="container bar">
+      <span class="brand"><svg aria-hidden="true"><use href="#route"/></svg>Relay</span>
+      <span class="host">SOCKS5 <code id="host"></code></span>
+      <div class="sync">
+        <span id="stream" role="status">Подключение</span>
+        <time id="updated" title="Последнее обновление"></time>
+        <button id="refresh-state" class="icon-button" aria-label="Обновить данные" title="Обновить данные"><svg aria-hidden="true"><use href="#refresh"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="heading">
+      <div>
+        <h1>Обзор шлюза</h1>
+        <p>Маршруты выбираются автоматически.</p>
+      </div>
+      <button class="primary" id="add" disabled><svg aria-hidden="true"><use href="#plus"/></svg>Добавить узел</button>
+    </div>
+    <noscript>Для работы панели нужен JavaScript.</noscript>
+    <p id="warning" class="notice" role="alert" hidden></p>
+    <dl class="panel totals">
+      <div><dt><svg aria-hidden="true"><use href="#nodes"/></svg>Всего узлов</dt><dd id="total">—</dd></div>
+      <div class="direct"><dt><svg aria-hidden="true"><use href="#direct"/></svg>Напрямую</dt><dd id="direct-count">—</dd></div>
+      <div class="relay"><dt><svg aria-hidden="true"><use href="#route"/></svg>Через релей</dt><dd id="relay-count">—</dd></div>
+      <div class="no_route"><dt><svg aria-hidden="true"><use href="#blocked"/></svg>Без маршрута</dt><dd id="lost-count">—</dd></div>
+      <div class="active"><dt><svg aria-hidden="true"><use href="#pulse"/></svg>Соединения</dt><dd id="connection-count">—</dd></div>
+    </dl>
+
+    <section class="panel" aria-labelledby="matrix-title">
+      <div class="panel-head">
+        <h2 id="matrix-title">Матрица маршрутов</h2>
+        <ul class="legend">
+          <li><span class="chosen">✓</span>Текущий</li>
+          <li><span class="ok"></span>Доступен</li>
+          <li><span class="bad">×</span>Ошибка</li>
+          <li><span>—</span>Нет данных</li>
+        </ul>
+      </div>
+      <p class="empty" id="empty">Загрузка узлов…</p>
+      <div class="matrix-scroll" tabindex="0" role="region" aria-label="Маршруты по узлам" hidden>
+        <table aria-labelledby="matrix-title">
+          <thead><tr id="columns"></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="activity">
+      <section class="panel" aria-labelledby="connections-title">
+        <div class="panel-head"><h2 id="connections-title">Активные соединения</h2></div>
+        <ul id="connections" class="log"></ul>
+      </section>
+      <section class="panel" aria-labelledby="events-title">
+        <div class="panel-head"><h2 id="events-title">Последние события</h2><small>Местное время</small></div>
+        <ol id="events" class="log"></ol>
+      </section>
+    </div>
+  </main>
+  <p id="toast" role="status"></p>
+
+  <dialog id="editor" aria-labelledby="form-title">
+    <form method="post" autocomplete="off" spellcheck="false">
+      <div class="dialog-head">
+        <h2 id="form-title">Добавить узел</h2>
+        <button class="icon-button" type="button" data-close aria-label="Закрыть"><svg aria-hidden="true"><use href="#close"/></svg></button>
+      </div>
+      <div class="dialog-body">
+        <details id="importer">
+          <summary>Импорт из sing-box или vless://</summary>
+          <div class="import-body">
+            <p class="hint">Выберите config.json или вставьте JSON либо ссылку. Порт SOCKS5 и detour из файла не используются.</p>
+            <input id="file" type="file" accept=".json,application/json" aria-label="Выбрать config.json">
+            <textarea id="source" rows="2" aria-label="JSON sing-box или ссылка VLESS" placeholder="Вставьте JSON или vless://…" autocapitalize="off"></textarea>
+            <label id="choice" hidden>Выход VLESS (outbound)<select id="outbound"></select></label>
+            <p id="import-error" class="error" role="alert" hidden></p>
+            <button type="button" id="parse">Разобрать и заполнить</button>
+          </div>
+        </details>
+        <p class="notice" id="import-note" role="status" hidden></p>
+        <div class="fields">
+          <label>Имя узла<input id="name" required autofocus placeholder="Например, berlin-01"></label>
+          <label>Порт SOCKS5<input id="listen_port" type="number" min="1024" max="65535" required></label>
+          <label class="check full"><input type="checkbox" id="relay_enabled" checked>Использовать как релей для других узлов</label>
+        </div>
+        <h3>VLESS · TCP · Reality</h3>
+        <div class="fields">
+          <label>IP сервера<input id="server" required placeholder="IPv4 или IPv6" autocapitalize="off"></label>
+          <label>Порт сервера<input id="server_port" type="number" value="443" min="1" max="65535" required></label>
+          <label>Имя сервера (SNI)<input id="server_name" required placeholder="example.org" autocapitalize="off"></label>
+          <label>Отпечаток uTLS<input id="fingerprint" required list="fingerprints" value="chrome" autocapitalize="off"></label>
+          <datalist id="fingerprints"><option value="chrome"><option value="firefox"><option value="safari"><option value="ios"><option value="edge"></datalist>
+          <label class="full">Flow<select id="flow"><option value="xtls-rprx-vision">xtls-rprx-vision</option><option value="">Без flow</option></select></label>
+        </div>
+        <h3 id="access-title">Параметры доступа</h3>
+        <label id="replace-label" class="check" hidden><input type="checkbox" id="replace">Заменить параметры доступа</label>
+        <fieldset class="fields" id="access" aria-labelledby="access-title">
+          <label class="full">UUID<input id="uuid" type="password" required autocomplete="off"></label>
+          <label>Публичный ключ Reality<input id="public_key" type="password" required autocomplete="off"></label>
+          <label>Short ID<input id="short_id" type="password" placeholder="Необязательно" autocomplete="off"></label>
+          <p class="hint full" id="clear-hint" hidden>Заменятся все три значения. Оставьте Short ID пустым, чтобы удалить его.</p>
+        </fieldset>
+      </div>
+      <p id="form-error" role="alert" class="error" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" data-close>Отмена</button>
+        <button class="primary" type="submit" id="save">Добавить узел</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirmation" aria-labelledby="delete-title" aria-describedby="delete-text">
+    <form method="post">
+      <div class="dialog-head"><h2 id="delete-title">Удалить узел?</h2></div>
+      <div class="dialog-body"><p id="delete-text"></p></div>
+      <p id="delete-error" role="alert" class="error" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" data-close autofocus>Отмена</button>
+        <button class="danger" type="submit">Удалить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="probe" aria-labelledby="probe-title">
+    <div class="dialog-head">
+      <h2 id="probe-title">Проверка маршрута</h2>
+      <button type="button" class="icon-button" data-close aria-label="Закрыть"><svg aria-hidden="true"><use href="#close"/></svg></button>
+    </div>
+    <div class="dialog-body">
+      <h3 id="probe-path"></h3>
+      <p id="probe-result"></p>
+      <p id="probe-error" class="error" hidden></p>
+      <small id="probe-time"></small>
+    </div>
+  </dialog>
+</body>
+</html>
