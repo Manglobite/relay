@@ -127,6 +127,9 @@ func (g *gateway) selectRoutes() {
 			continue
 		}
 		g.active[n.ID] = next
+		if old.exit != "" && old.via == "" && (next.exit == "" || next.via != "") {
+			g.clearStickyExit(n.ID)
+		}
 		detail := next.status()
 		if next.via != "" {
 			detail += " через " + findNode(g.nodes, next.via).Name

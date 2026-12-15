@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -166,7 +167,7 @@ func TestBalancerConnectRetriesIndependentExit(t *testing.T) {
 		got = append(got, path{exit: "USA"})
 		return left, nil
 	}
-	s := g.connect(key, l, M.ParseSocksaddr("example.test:80"))
+	s := g.connect(key, l, netip.MustParseAddr("127.0.0.1"), M.ParseSocksaddr("example.test:80"))
 	if s == nil || s.remote != left || s.exit != "USA" {
 		t.Fatalf("unexpected session %+v", s)
 	}

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"testing"
 	"time"
@@ -111,7 +112,7 @@ func TestConnectRetriesOnlySameExit(t *testing.T) {
 			return left, nil
 		}}
 	}
-	if c := g.connect(key, l, M.ParseSocksaddr("example.test:443")); c == nil || c.remote != left || c.exit != "fin" || !slices.Equal(got, []path{direct, via}) {
+	if c := g.connect(key, l, netip.MustParseAddr("127.0.0.1"), M.ParseSocksaddr("example.test:443")); c == nil || c.remote != left || c.exit != "fin" || !slices.Equal(got, []path{direct, via}) {
 		t.Fatalf("dialed %v", got)
 	}
 }

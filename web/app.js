@@ -186,7 +186,8 @@ function renderBalancers(balancers, nodes) {
     if (b.preferred_exit) {
       const exit = byID.get(b.preferred_exit) || b.preferred_exit;
       const via = b.preferred_via ? ` через ${byID.get(b.preferred_via) || b.preferred_via}` : '';
-      preferred.append(element('span', '', `${exit}${via}`), element('small', '', `${number.format(b.latency_ms)} мс`));
+      const note = b.policy === 'sticky-fastest' ? 'Для нового IP · ' : '';
+      preferred.append(element('span', '', `${exit}${via}`), element('small', '', `${note}${number.format(b.latency_ms)} мс`));
       if (b.preferred_stale) preferred.append(element('span', 'stale-note', 'Метрики устарели'));
       preferred.title = b.preferred_checked_at ? `Проверено: ${new Date(b.preferred_checked_at).toLocaleString('ru-RU')}` : '';
     } else {
@@ -448,9 +449,12 @@ function updateBalancerHint() {
   const port = $('balancer-listen-port').valueAsNumber;
   if (!state || !Number.isInteger(port) || port < 1024 || port > 65535) {
     $('balancer-hint').textContent = '';
-    return;
+  } else {
+    $('balancer-hint').textContent = `Клиент: socks5h://${address(state.listen_host, port)}`;
   }
-  $('balancer-hint').textContent = `Клиент: socks5h://${address(state.listen_host, port)}`;
+  $('balancer-policy-hint').textContent = $('balancer-policy').value === 'sticky-fastest'
+    ? 'Первый запрос выбирает лучший DIRECT. Выход меняется только при отказе. Привязки сбрасываются при перезапуске.'
+    : 'Fastest выбирает лучший по метрикам выход и не распределяет нагрузку между узлами.';
 }
 
 function openBalancerEditor(id = '') {
@@ -614,6 +618,7 @@ window.addEventListener('pagehide', () => {
 $('add').onclick = () => openEditor();
 $('add-balancer').onclick = () => openBalancerEditor();
 $('balancer-listen-port').oninput = updateBalancerHint;
+$('balancer-policy').onchange = updateBalancerHint;
 $('refresh-state').onclick = refresh;
 if (window.relayTheme) $('theme-toggle').onclick = window.relayTheme.cycle;
 refresh();

@@ -61,6 +61,7 @@ type gateway struct {
 	balancerRetries  map[string]*counter
 	balancerFailed   map[string]*counter
 	balancerReady    map[string]bool
+	sticky           map[string]*stickyTable
 	totalConnections atomic.Int64
 	netw             *network
 	routes           routes
@@ -93,7 +94,7 @@ func startGateway(parent context.Context, db *sql.DB, cfg settings) (*gateway, e
 		listeners: map[listenerKey]*listener{}, inputCounters: map[listenerKey]*counter{},
 		exitCounters: map[string]*counter{}, balancerRetries: map[string]*counter{},
 		balancerFailed: map[string]*counter{}, balancerReady: map[string]bool{},
-		routes: routes{}, active: map[string]path{},
+		sticky: map[string]*stickyTable{}, routes: routes{}, active: map[string]path{},
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -324,6 +325,8 @@ func (g *gateway) apply(nodes []node, balancers []balancer, rebuild bool, persis
 			return &storageError{err: err}
 		}
 	}
+	oldNodes := g.nodes
+	oldBalancers := g.balancers
 	previous := g.listeners
 	oldNetw := g.netw
 	for key, l := range previous {
@@ -358,6 +361,7 @@ func (g *gateway) apply(nodes []node, balancers []balancer, rebuild bool, persis
 	g.nodes, g.balancers, g.netw, g.listeners = nodes, balancers, netw, listeners
 	g.routes, g.active = rs, active
 	g.syncCounters(nodes, balancers)
+	g.reconcileStickyTables(oldNodes, nodes, oldBalancers, balancers)
 	if rebuild {
 		g.selectRoutes()
 	}

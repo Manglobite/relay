@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -61,7 +62,7 @@ func (g *gateway) serveSOCKS(key listenerKey, l *listener, c net.Conn) {
 		return
 	}
 	c.SetDeadline(time.Now().Add(2*g.cfg.timeout + time.Second))
-	remote := g.connect(key, l, req.Destination)
+	remote := g.connect(key, l, remoteIP(c.RemoteAddr()), req.Destination)
 	if remote == nil {
 		if key.kind == kindBalancer {
 			g.mu.Lock()
@@ -108,10 +109,18 @@ func (g *gateway) untrackConnection(in, exit *counter) {
 	g.totalConnections.Add(-1)
 }
 
+type stickyAttempt struct {
+	balancerID string
+	table      *stickyTable
+	ip         netip.Addr
+}
+
 // Retry one alternate route only before SOCKS success. Never re-send user
 // bytes, change the fixed exit, or call the host resolver for a domain.
-func (g *gateway) connect(key listenerKey, l *listener, dst M.Socksaddr) *session {
+func (g *gateway) connect(key listenerKey, l *listener, clientIP netip.Addr, dst M.Socksaddr) *session {
 	var failed path
+	var initialPolicy string
+	var sticky *stickyAttempt
 	for attempt := 0; attempt < 2; attempt++ {
 		g.mu.Lock()
 		if g.listeners[key] != l || g.ctx.Err() != nil {
@@ -120,6 +129,7 @@ func (g *gateway) connect(key listenerKey, l *listener, dst M.Socksaddr) *sessio
 		}
 		now := time.Now()
 		var p path
+		var selectedBinding *stickyBinding
 		if key.kind == kindNode {
 			exclude := path{}
 			if attempt > 0 {
@@ -127,10 +137,48 @@ func (g *gateway) connect(key listenerKey, l *listener, dst M.Socksaddr) *sessio
 			}
 			p = g.routes.choose(key.id, g.active[key.id], exclude)
 		} else {
+			b := findBalancer(g.balancers, key.id)
+			if b.ID == "" {
+				g.mu.Unlock()
+				return nil
+			}
 			if attempt == 0 {
-				p, _ = g.selectBalancerPath(now)
+				initialPolicy = b.Policy
+				if b.Policy == policyStickyFastest {
+					if !clientIP.IsValid() {
+						g.mu.Unlock()
+						return nil
+					}
+					table := g.ensureStickyTableLocked(b.ID)
+					sticky = &stickyAttempt{balancerID: b.ID, table: table, ip: clientIP}
+					var ok bool
+					p, selectedBinding, ok = g.selectStickyFirstLocked(b, clientIP, now)
+					if !ok {
+						g.mu.Unlock()
+						return nil
+					}
+				} else {
+					p, _ = g.selectBalancerPath(now)
+				}
 			} else {
-				p, _ = g.selectBalancerRetry(now, failed)
+				if b.Policy != initialPolicy {
+					g.mu.Unlock()
+					return nil
+				}
+				if initialPolicy == policyStickyFastest {
+					if sticky == nil || g.sticky[b.ID] != sticky.table {
+						g.mu.Unlock()
+						return nil
+					}
+					var ok bool
+					p, selectedBinding, ok = g.selectStickyRetryLocked(b, clientIP, now, failed.exit)
+					if !ok {
+						g.mu.Unlock()
+						return nil
+					}
+				} else {
+					p, _ = g.selectBalancerRetry(now, failed)
+				}
 				if p.exit != "" {
 					if c := g.balancerRetries[key.id]; c != nil {
 						c.n.Add(1)
@@ -157,11 +205,19 @@ func (g *gateway) connect(key listenerKey, l *listener, dst M.Socksaddr) *sessio
 		}
 		failed = p
 		g.mu.Lock()
-		if g.routes[p] == r {
-			now := time.Now()
+		now = time.Now()
+		routeCurrent := g.routes[p] == r
+		if routeCurrent {
 			g.markPathClientError(p, now)
 			g.expedite(p.exit)
 			g.notify()
+		}
+		// A dial error from an old route generation must not change a sticky
+		// binding that belongs to the current generation. If the exit node was
+		// removed, reconcile already cleared its binding and retry may select
+		// another DIRECT below.
+		if routeCurrent && sticky != nil && selectedBinding != nil {
+			g.handleStickyDialFailureLocked(sticky.balancerID, sticky.ip, sticky.table, selectedBinding, p.exit, now, attempt == 1)
 		}
 		g.mu.Unlock()
 	}

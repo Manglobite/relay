@@ -49,7 +49,15 @@ type balancer struct {
 	Policy     string `json:"policy"`
 }
 
-const maxBalancers = 32
+const (
+	maxBalancers        = 32
+	policyFastest       = "fastest"
+	policyStickyFastest = "sticky-fastest"
+)
+
+func validBalancerPolicy(policy string) bool {
+	return policy == policyFastest || policy == policyStickyFastest
+}
 
 func findNode(nodes []node, id string) node {
 	for _, n := range nodes {
@@ -119,7 +127,7 @@ func validateBalancers(balancers []balancer) error {
 		if b.ListenPort < 1024 || ports[b.ListenPort] {
 			return errors.New("нужен уникальный SOCKS-порт балансировщика от 1024 до 65535")
 		}
-		if b.Policy != "fastest" {
+		if !validBalancerPolicy(b.Policy) {
 			return errors.New("неизвестная политика балансировщика")
 		}
 		ids[b.ID], names[strings.ToLower(b.Name)], ports[b.ListenPort] = true, true, true

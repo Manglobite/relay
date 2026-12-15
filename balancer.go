@@ -44,6 +44,10 @@ func compareBalancerCandidates(a, b balancerCandidate) int {
 	)
 }
 
+func sortBalancerCandidates(candidates []balancerCandidate) {
+	slices.SortFunc(candidates, compareBalancerCandidates)
+}
+
 func (g *gateway) candidateForExit(exitID string, now time.Time, exclude path) (balancerCandidate, bool) {
 	p := g.routes.choose(exitID, g.active[exitID], exclude)
 	if p.exit == "" || p == exclude {
@@ -72,7 +76,7 @@ func (g *gateway) balancerCandidates(now time.Time, excludeExit string) []balanc
 			candidates = append(candidates, c)
 		}
 	}
-	slices.SortFunc(candidates, compareBalancerCandidates)
+	sortBalancerCandidates(candidates)
 	return candidates
 }
 
@@ -110,7 +114,7 @@ func (g *gateway) updateBalancerStatuses(now time.Time, silent bool) {
 	present := make(map[string]bool, len(g.balancers))
 	for _, b := range g.balancers {
 		present[b.ID] = true
-		ready := len(g.balancerCandidates(now, "")) > 0
+		ready := len(g.candidatesForPolicy(b.Policy, now, "")) > 0
 		previous, seen := g.balancerReady[b.ID]
 		if silent || !seen {
 			g.balancerReady[b.ID] = ready

@@ -107,7 +107,7 @@ func (g *gateway) state() snapshot {
 	slices.SortFunc(s.Nodes, func(a, b nodeView) int { return int(a.ListenPort) - int(b.ListenPort) })
 
 	for _, b := range g.balancers {
-		candidates := g.balancerCandidates(now, "")
+		candidates := g.candidatesForPolicy(b.Policy, now, "")
 		v := balancerView{ID: b.ID, Name: b.Name, ListenPort: b.ListenPort, Policy: b.Policy, Status: "NO_ROUTE", HealthyExits: len(candidates)}
 		for _, c := range candidates {
 			if c.stale {
@@ -204,13 +204,13 @@ type balancerInput struct {
 func parseBalancerPolicy(raw json.RawMessage, allowDefault bool) (string, error) {
 	if len(raw) == 0 {
 		if allowDefault {
-			return "fastest", nil
+			return policyFastest, nil
 		}
 		return "", errors.New("укажите политику балансировщика")
 	}
 	var policy string
-	if json.Unmarshal(raw, &policy) != nil || policy != "fastest" {
-		return "", errors.New("неизвестная политика балансировщика: допустим только fastest")
+	if json.Unmarshal(raw, &policy) != nil || !validBalancerPolicy(policy) {
+		return "", errors.New("неизвестная политика балансировщика: допустимы fastest и sticky-fastest")
 	}
 	return policy, nil
 }
