@@ -18,6 +18,7 @@ type settings struct {
 	interval, standby, retry, timeout time.Duration
 	fall, rise                        int
 	probeURLs                         []string
+	socksDialer                       lowerDialerFactory
 }
 
 type health struct {

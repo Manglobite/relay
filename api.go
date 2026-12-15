@@ -30,11 +30,49 @@ type routeView struct {
 type nodeView struct {
 	fields
 	ID              string      `json:"id"`
+	ConfigVersion   uint64      `json:"config_version"`
 	Status          string      `json:"status"`
 	Via             string      `json:"via"`
 	Connections     int64       `json:"connections"`
 	ExitConnections int64       `json:"exit_connections"`
 	Routes          []routeView `json:"routes"`
+}
+
+type nodeViewBase struct {
+	ID              string      `json:"id"`
+	ConfigVersion   uint64      `json:"config_version"`
+	Type            string      `json:"type"`
+	Name            string      `json:"name"`
+	ListenPort      uint16      `json:"listen_port"`
+	RelayEnabled    bool        `json:"relay_enabled"`
+	Server          string      `json:"server"`
+	ServerPort      uint16      `json:"server_port"`
+	Status          string      `json:"status"`
+	Via             string      `json:"via"`
+	Connections     int64       `json:"connections"`
+	ExitConnections int64       `json:"exit_connections"`
+	Routes          []routeView `json:"routes"`
+}
+
+func (v nodeView) MarshalJSON() ([]byte, error) {
+	base := nodeViewBase{
+		ID: v.ID, ConfigVersion: v.ConfigVersion, Type: nodeType(node{fields: v.fields}), Name: v.Name, ListenPort: v.ListenPort,
+		RelayEnabled: v.RelayEnabled, Server: v.Server, ServerPort: v.ServerPort,
+		Status: v.Status, Via: v.Via, Connections: v.Connections,
+		ExitConnections: v.ExitConnections, Routes: v.Routes,
+	}
+	if nodeType(node{fields: v.fields}) == nodeTypeSOCKS5 {
+		return json.Marshal(struct {
+			nodeViewBase
+			SocksAuth string `json:"socks_auth"`
+		}{base, v.SocksAuth})
+	}
+	return json.Marshal(struct {
+		nodeViewBase
+		ServerName  string `json:"server_name"`
+		Fingerprint string `json:"fingerprint"`
+		Flow        string `json:"flow"`
+	}{base, v.ServerName, v.Fingerprint, v.Flow})
 }
 
 type balancerView struct {
@@ -74,7 +112,9 @@ func (g *gateway) state() snapshot {
 	}
 	for _, n := range g.nodes {
 		p := g.active[n.ID]
-		v := nodeView{fields: n.fields, ID: n.ID, Status: p.status(), Via: p.via}
+		f := n.fields
+		f.Type = nodeType(n)
+		v := nodeView{fields: f, ID: n.ID, ConfigVersion: nodeConfigVersion(n), Status: p.status(), Via: p.via}
 		if c := g.inputCounters[listenerKey{kindNode, n.ID}]; c != nil {
 			v.Connections = c.n.Load()
 		}
@@ -155,6 +195,9 @@ func writeChangeError(w http.ResponseWriter, err error) {
 	code := http.StatusBadRequest
 	if errors.Is(err, errUnknownNode) || errors.Is(err, errUnknownBalancer) {
 		code = http.StatusNotFound
+	}
+	if errors.Is(err, errConfigConflict) {
+		code = http.StatusConflict
 	}
 	var storage *storageError
 	if errors.As(err, &storage) {

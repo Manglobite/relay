@@ -37,6 +37,7 @@ type testVPS struct {
 	egress   string
 	peer     M.Socksaddr
 	peerAddr string
+	routes   map[string]string
 	forward  atomic.Bool
 }
 
@@ -56,6 +57,15 @@ func (v *testVPS) NewConnectionEx(ctx context.Context, c net.Conn, _, dest M.Soc
 		}
 	default:
 		addr := dest.String()
+		if mapped, ok := v.routes[addr]; ok {
+			peer, err := net.DialTimeout("tcp", mapped, time.Second)
+			if err != nil {
+				return
+			}
+			defer peer.Close()
+			singio.CopyConn(ctx, c, peer)
+			return
+		}
 		if addr != v.egress {
 			if !v.forward.Load() || !v.peer.IsValid() || dest != v.peer {
 				return
@@ -100,7 +110,7 @@ func localVPS(t *testing.T, v *testVPS) node {
 	}
 	t.Cleanup(func() { ln.Close() })
 	logger := boxlog.NewNOPFactory().Logger()
-	n := node{ID: v.name, fields: fields{Name: v.name, Server: "127.0.0.1", ServerPort: uint16(ln.Addr().(*net.TCPAddr).Port), ServerName: "example.com", Fingerprint: "chrome", Flow: "xtls-rprx-vision", ListenPort: testPort(t), RelayEnabled: true}, credentials: credentials{UUID: uuid.Must(uuid.NewV4()).String(), PublicKey: base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())}}
+	n := node{ID: v.name, fields: fields{Type: nodeTypeVLESS, Name: v.name, Server: "127.0.0.1", ServerPort: uint16(ln.Addr().(*net.TCPAddr).Port), ServerName: "example.com", Fingerprint: "chrome", Flow: "xtls-rprx-vision", ListenPort: testPort(t), RelayEnabled: true}, credentials: credentials{UUID: uuid.Must(uuid.NewV4()).String(), PublicKey: base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())}}
 	tlsOpts := option.InboundTLSOptions{Enabled: true, ServerName: n.ServerName, Reality: &option.InboundRealityOptions{Enabled: true, PrivateKey: base64.RawURLEncoding.EncodeToString(key.Bytes())}}
 	tlsOpts.Reality.Handshake.Server = "127.0.0.1"
 	tlsOpts.Reality.Handshake.ServerPort = uint16(origin.Listener.Addr().(*net.TCPAddr).Port)

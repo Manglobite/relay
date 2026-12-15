@@ -66,7 +66,7 @@
       </div>
       <p class="empty" id="empty">Загрузка узлов…</p>
       <div class="matrix-scroll" tabindex="0" role="region" aria-label="Маршруты по узлам" hidden>
-        <table aria-labelledby="matrix-title">
+        <table class="routes-table" aria-labelledby="matrix-title">
           <thead><tr id="columns"></tr></thead>
           <tbody id="rows"></tbody>
         </table>
@@ -117,6 +117,9 @@
         <button class="icon-button" type="button" data-close aria-label="Закрыть"><svg aria-hidden="true"><use href="#close"/></svg></button>
       </div>
       <div class="dialog-body">
+        <div class="fields">
+          <label class="full">Тип узла<select id="node-type"><option value="vless">VLESS · TCP · Reality</option><option value="socks5">SOCKS5 · TCP</option></select></label>
+        </div>
         <details id="importer">
           <summary>Импорт из sing-box или vless://</summary>
           <div class="import-body">
@@ -131,26 +134,48 @@
         <p class="notice" id="import-note" role="status" hidden></p>
         <div class="fields">
           <label>Имя узла<input id="name" required autofocus placeholder="Например, berlin-01"></label>
-          <label>Порт SOCKS5<input id="listen_port" type="number" min="1024" max="65535" required></label>
-          <label class="check full"><input type="checkbox" id="relay_enabled" checked>Использовать как релей для других узлов</label>
-        </div>
-        <h3>VLESS · TCP · Reality</h3>
-        <div class="fields">
+          <label>Порт SOCKS5 на Relay<input id="listen_port" type="number" min="1024" max="65535" required></label>
           <label>IP сервера<input id="server" required placeholder="IPv4 или IPv6" autocapitalize="off"></label>
           <label>Порт сервера<input id="server_port" type="number" value="443" min="1" max="65535" required></label>
-          <label>Имя сервера (SNI)<input id="server_name" required placeholder="example.org" autocapitalize="off"></label>
-          <label>Отпечаток uTLS<input id="fingerprint" required list="fingerprints" value="chrome" autocapitalize="off"></label>
-          <datalist id="fingerprints"><option value="chrome"><option value="firefox"><option value="safari"><option value="ios"><option value="edge"></datalist>
-          <label class="full">Flow<select id="flow"><option value="xtls-rprx-vision">xtls-rprx-vision</option><option value="">Без flow</option></select></label>
+          <label class="check full"><input type="checkbox" id="relay_enabled" checked>Использовать как релей для других узлов</label>
         </div>
-        <h3 id="access-title">Параметры доступа</h3>
-        <label id="replace-label" class="check" hidden><input type="checkbox" id="replace">Заменить параметры доступа</label>
-        <fieldset class="fields" id="access" aria-labelledby="access-title">
-          <label class="full">UUID<input id="uuid" type="password" required autocomplete="off"></label>
-          <label>Публичный ключ Reality<input id="public_key" type="password" required autocomplete="off"></label>
-          <label>Short ID<input id="short_id" type="password" placeholder="Необязательно" autocomplete="off"></label>
-          <p class="hint full" id="clear-hint" hidden>Заменятся все три значения. Оставьте Short ID пустым, чтобы удалить его.</p>
-        </fieldset>
+        <div id="vless-section">
+          <h3>VLESS · TCP · Reality</h3>
+          <div class="fields">
+            <label>Имя сервера (SNI)<input id="server_name" required placeholder="example.org" autocapitalize="off"></label>
+            <label>Отпечаток uTLS<input id="fingerprint" required list="fingerprints" value="chrome" autocapitalize="off"></label>
+            <datalist id="fingerprints"><option value="chrome"><option value="firefox"><option value="safari"><option value="ios"><option value="edge"></datalist>
+            <label class="full">Flow<select id="flow"><option value="xtls-rprx-vision">xtls-rprx-vision</option><option value="">Без flow</option></select></label>
+          </div>
+          <h3 id="access-title">Параметры доступа</h3>
+          <label id="replace-label" class="check" hidden><input type="checkbox" id="replace">Заменить параметры доступа</label>
+          <fieldset class="fields" id="access" aria-labelledby="access-title">
+            <label class="full">UUID<input id="uuid" type="password" required autocomplete="off"></label>
+            <label>Публичный ключ Reality<input id="public_key" type="password" required autocomplete="off"></label>
+            <label>Short ID<input id="short_id" type="password" placeholder="Необязательно" autocomplete="off"></label>
+            <p class="hint full" id="clear-hint" hidden>Заменятся все три значения. Оставьте Short ID пустым, чтобы удалить его.</p>
+          </fieldset>
+        </div>
+        <div id="socks-section" hidden>
+          <h3>Авторизация на прокси</h3>
+          <div class="fields">
+            <label class="full">Режим авторизации на прокси<select id="socks_auth"><option value="none">Без авторизации</option><option value="password">Логин и пароль</option></select></label>
+            <p class="hint full" id="socks-saved" hidden>Параметры доступа сохранены. Они не показываются в браузере и будут использованы без изменений.</p>
+            <label id="socks-replace-label" class="check full" hidden><input type="checkbox" id="socks_replace">Заменить логин и пароль</label>
+            <div id="socks-creds" class="fields full" hidden>
+              <label>Логин<input id="socks_username" type="text" autocomplete="off" autocapitalize="off"></label>
+              <label>Пароль<input id="socks_password" type="password" autocomplete="off"></label>
+            </div>
+            <p class="hint full" id="socks-clear-hint" hidden>После сохранения сохранённые логин и пароль будут удалены из узла.</p>
+          </div>
+        </div>
+        <div id="trust-box" class="notice" role="alert" hidden>
+          <p id="trust-text">SOCKS5 передаёт логин и пароль без шифрования. Разрешённые релеи могут видеть их даже при фоновых проверках. Используйте только доверенную сеть и доверенные релеи.</p>
+          <p id="trust-relays" class="hint" hidden></p>
+          <p id="trust-exits" class="hint" hidden></p>
+          <label id="trust-confirm-label" class="check" hidden><input type="checkbox" id="trust-confirm">Понимаю риски и подтверждаю сохранение</label>
+        </div>
+        <p id="stale-note" class="error" role="alert" hidden></p>
       </div>
       <p id="form-error" role="alert" class="error" hidden></p>
       <div class="dialog-actions">

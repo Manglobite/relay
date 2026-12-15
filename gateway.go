@@ -4,15 +4,18 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 type event struct {
@@ -126,13 +129,230 @@ func (g *gateway) event(message string) {
 
 type nodeInput struct {
 	fields
-	UUID      *string `json:"uuid"`
-	PublicKey *string `json:"public_key"`
-	ShortID   *string `json:"short_id"`
+	ConfigVersion *uint64 `json:"config_version,omitempty"`
+	UUID          *string `json:"uuid,omitempty"`
+	PublicKey     *string `json:"public_key,omitempty"`
+	ShortID       *string `json:"short_id,omitempty"`
+	SocksUsername *string `json:"socks_username,omitempty"`
+	SocksPassword *string `json:"socks_password,omitempty"`
+	present       map[string]bool
+}
+
+var nodeInputKeys = map[string]bool{
+	"type": true, "name": true, "listen_port": true, "relay_enabled": true,
+	"server": true, "server_port": true, "server_name": true, "fingerprint": true, "flow": true,
+	"uuid": true, "public_key": true, "short_id": true,
+	"socks_auth": true, "socks_username": true, "socks_password": true,
+	"config_version": true,
+}
+
+func (in *nodeInput) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+		return errors.New("неверный формат полей")
+	}
+	for key, value := range raw {
+		if !nodeInputKeys[key] {
+			return errors.New("неизвестное поле")
+		}
+		if string(value) == "null" {
+			return errors.New("недопустимое значение поля")
+		}
+	}
+	*in = nodeInput{present: make(map[string]bool, len(raw))}
+	for key, value := range raw {
+		if !utf8.Valid(value) {
+			return errors.New("неверный формат полей")
+		}
+		in.present[key] = true
+		var err error
+		switch key {
+		case "type":
+			err = json.Unmarshal(value, &in.Type)
+		case "name":
+			err = json.Unmarshal(value, &in.Name)
+		case "listen_port":
+			err = json.Unmarshal(value, &in.ListenPort)
+		case "relay_enabled":
+			err = json.Unmarshal(value, &in.RelayEnabled)
+		case "server":
+			err = json.Unmarshal(value, &in.Server)
+		case "server_port":
+			err = json.Unmarshal(value, &in.ServerPort)
+		case "server_name":
+			err = json.Unmarshal(value, &in.ServerName)
+		case "fingerprint":
+			err = json.Unmarshal(value, &in.Fingerprint)
+		case "flow":
+			err = json.Unmarshal(value, &in.Flow)
+		case "socks_auth":
+			err = json.Unmarshal(value, &in.SocksAuth)
+		case "config_version":
+			var v uint64
+			err = json.Unmarshal(value, &v)
+			in.ConfigVersion = &v
+		case "uuid":
+			var v string
+			err = json.Unmarshal(value, &v)
+			in.UUID = &v
+		case "public_key":
+			var v string
+			err = json.Unmarshal(value, &v)
+			in.PublicKey = &v
+		case "short_id":
+			var v string
+			err = json.Unmarshal(value, &v)
+			in.ShortID = &v
+		case "socks_username":
+			var v string
+			err = json.Unmarshal(value, &v)
+			in.SocksUsername = &v
+		case "socks_password":
+			var v string
+			err = json.Unmarshal(value, &v)
+			in.SocksPassword = &v
+		}
+		if err != nil {
+			return errors.New("неверный формат полей")
+		}
+	}
+	return nil
+}
+
+// has reports whether a field was present in the request. For inputs built
+// directly in Go (without JSON) it falls back to the effective values.
+func (in nodeInput) has(key string) bool {
+	if in.present != nil {
+		return in.present[key]
+	}
+	switch key {
+	case "type":
+		return in.Type != ""
+	case "name", "listen_port", "relay_enabled", "server", "server_port":
+		return true
+	case "server_name", "fingerprint", "flow":
+		return in.ServerName != "" || in.Fingerprint != "" || in.Flow != "" || (in.Type == nodeTypeVLESS || in.Type == "")
+	case "uuid":
+		return in.UUID != nil
+	case "public_key":
+		return in.PublicKey != nil
+	case "short_id":
+		return in.ShortID != nil
+	case "socks_auth":
+		return in.Type == nodeTypeSOCKS5
+	case "config_version":
+		return in.ConfigVersion != nil
+	case "socks_username":
+		return in.SocksUsername != nil
+	case "socks_password":
+		return in.SocksPassword != nil
+	}
+	return false
+}
+
+func (in nodeInput) hasAny(keys ...string) bool {
+	for _, key := range keys {
+		if in.has(key) {
+			return true
+		}
+	}
+	return false
 }
 
 var errUnknownNode = errors.New("узел не найден")
 var errUnknownBalancer = errors.New("балансировщик не найден")
+var errConfigConflict = errors.New("конфигурация узла изменена в другой вкладке или запросе; обновите форму")
+
+func buildNode(n node, existing node, input nodeInput, isNew bool) (node, error) {
+	explicitType := input.has("type")
+	nodeKind := input.Type
+	if nodeKind == "" {
+		if explicitType {
+			return node{}, errors.New("неизвестный тип узла")
+		}
+		if isNew || nodeType(existing) == nodeTypeVLESS {
+			nodeKind = nodeTypeVLESS
+		} else {
+			return node{}, errors.New("укажите тип узла")
+		}
+	}
+	if nodeKind != nodeTypeVLESS && nodeKind != nodeTypeSOCKS5 {
+		return node{}, errors.New("неизвестный тип узла")
+	}
+	if !isNew && nodeType(existing) != nodeKind {
+		return node{}, errors.New("тип существующего узла изменить нельзя; создайте новый узел")
+	}
+	if nodeKind == nodeTypeVLESS {
+		if input.hasAny("socks_auth", "socks_username", "socks_password") {
+			return node{}, errors.New("поля SOCKS5 недопустимы для VLESS")
+		}
+	} else {
+		if input.hasAny("server_name", "fingerprint", "flow", "uuid", "public_key", "short_id") {
+			return node{}, errors.New("поля VLESS недопустимы для SOCKS5")
+		}
+	}
+	n.fields = fields{
+		Type: nodeKind, Name: input.Name, ListenPort: input.ListenPort,
+		RelayEnabled: input.RelayEnabled, Server: input.Server, ServerPort: input.ServerPort,
+	}
+	if nodeKind == nodeTypeVLESS {
+		n.ServerName, n.Fingerprint, n.Flow = input.ServerName, input.Fingerprint, input.Flow
+		creds := credentials{}
+		if !isNew {
+			creds.UUID, creds.PublicKey, creds.ShortID = existing.UUID, existing.PublicKey, existing.ShortID
+		}
+		if input.has("uuid") {
+			if input.UUID == nil {
+				return node{}, errors.New("неверный UUID VLESS")
+			}
+			creds.UUID = *input.UUID
+		}
+		if input.has("public_key") {
+			if input.PublicKey == nil {
+				return node{}, errors.New("нужен публичный ключ Reality")
+			}
+			creds.PublicKey = *input.PublicKey
+		}
+		if input.has("short_id") {
+			if input.ShortID == nil {
+				return node{}, errors.New("некорректный short_id")
+			}
+			creds.ShortID = *input.ShortID
+		}
+		n.credentials = creds
+		return n, nil
+	}
+	n.SocksAuth = input.SocksAuth
+	switch input.SocksAuth {
+	case socksAuthNone:
+		if input.hasAny("socks_username", "socks_password") {
+			return node{}, errors.New("логин и пароль недопустимы без авторизации SOCKS5")
+		}
+		n.credentials = credentials{}
+	case socksAuthPass:
+		hasUser, hasPassword := input.has("socks_username"), input.has("socks_password")
+		if hasUser != hasPassword {
+			return node{}, errors.New("укажите и логин, и пароль SOCKS5")
+		}
+		if hasUser {
+			if input.SocksUsername == nil || input.SocksPassword == nil {
+				return node{}, errors.New("укажите и логин, и пароль SOCKS5")
+			}
+			n.credentials = credentials{SocksUsername: *input.SocksUsername, SocksPassword: *input.SocksPassword}
+		} else {
+			if isNew || existing.SocksAuth != socksAuthPass {
+				return node{}, errors.New("укажите логин и пароль SOCKS5")
+			}
+			if !sameNodeAddress(existing, n) {
+				return node{}, errors.New("адрес SOCKS5-прокси изменён: укажите логин и пароль")
+			}
+			n.credentials = credentials{SocksUsername: existing.SocksUsername, SocksPassword: existing.SocksPassword}
+		}
+	default:
+		return node{}, errors.New("укажите socks_auth: none или password")
+	}
+	return n, nil
+}
 
 // Blank ID creates a node. A nil input deletes an existing node.
 func (g *gateway) change(id string, input *nodeInput) error {
@@ -144,27 +364,37 @@ func (g *gateway) change(id string, input *nodeInput) error {
 	nodes := slices.Clone(g.nodes)
 	i := slices.IndexFunc(nodes, func(n node) bool { return n.ID == id })
 	verb := "Обновлён"
+	isNew := false
+	var existing node
 	if id == "" && input != nil {
 		i = len(nodes)
 		nodes = append(nodes, node{ID: rand.Text()})
 		verb = "Добавлен"
+		isNew = true
 	} else if i < 0 {
 		return errUnknownNode
+	} else {
+		existing = nodes[i]
 	}
-	n := nodes[i]
+	if input != nil && !isNew && input.has("config_version") {
+		if input.ConfigVersion == nil || *input.ConfigVersion != nodeConfigVersion(existing) {
+			return errConfigConflict
+		}
+	}
+	n := existing
 	if input == nil {
 		nodes = slices.Delete(nodes, i, i+1)
 		verb = "Удалён"
 	} else {
-		n.fields = input.fields
-		if input.UUID != nil {
-			n.UUID = *input.UUID
+		var err error
+		n, err = buildNode(node{ID: nodes[i].ID}, existing, *input, isNew)
+		if err != nil {
+			return err
 		}
-		if input.PublicKey != nil {
-			n.PublicKey = *input.PublicKey
-		}
-		if input.ShortID != nil {
-			n.ShortID = *input.ShortID
+		if isNew {
+			n.ConfigVersion = 1
+		} else {
+			n.ConfigVersion = nodeConfigVersion(existing) + 1
 		}
 		nodes[i] = n
 	}
@@ -210,10 +440,25 @@ func (g *gateway) changeBalancer(id, name string, port uint16, policy string, re
 	return nil
 }
 
-func sameTransport(a, b node) bool {
-	return a.ID == b.ID && a.Server == b.Server && a.ServerPort == b.ServerPort && a.ServerName == b.ServerName && a.Fingerprint == b.Fingerprint && a.Flow == b.Flow && a.credentials == b.credentials
+func sameNodeAddress(a, b node) bool {
+	ap, aerr := netip.ParseAddr(a.Server)
+	bp, berr := netip.ParseAddr(b.Server)
+	if aerr != nil || berr != nil {
+		return a.Server == b.Server && a.ServerPort == b.ServerPort
+	}
+	return ap.Unmap() == bp.Unmap() && a.ServerPort == b.ServerPort
 }
 
+func sameTransport(a, b node) bool {
+	if a.ID != b.ID || nodeType(a) != nodeType(b) || !sameNodeAddress(a, b) {
+		return false
+	}
+	if nodeType(a) == nodeTypeSOCKS5 {
+		return a.SocksAuth == b.SocksAuth && a.SocksUsername == b.SocksUsername && a.SocksPassword == b.SocksPassword
+	}
+	return a.ServerName == b.ServerName && a.Fingerprint == b.Fingerprint && a.Flow == b.Flow &&
+		a.UUID == b.UUID && a.PublicKey == b.PublicKey && a.ShortID == b.ShortID
+}
 func (g *gateway) syncCounters(nodes []node, balancers []balancer) {
 	desiredInput := make(map[listenerKey]bool, len(nodes)+len(balancers))
 	nodeIDs := make(map[string]bool, len(nodes))
@@ -271,11 +516,14 @@ func (g *gateway) apply(nodes []node, balancers []balancer, rebuild bool, persis
 	if err := validateConfig(nodes, balancers); err != nil {
 		return err
 	}
+	if err := validateProxyEndpoints(nodes, balancers, g.cfg.listenHost); err != nil {
+		return err
+	}
 	var netw *network
 	var err error
 	netwOwned := false
 	if rebuild {
-		netw, err = buildNetwork(g.ctx, nodes)
+		netw, err = buildNetworkWith(g.ctx, nodes, g.cfg.socksDialer)
 		if err != nil {
 			return err
 		}

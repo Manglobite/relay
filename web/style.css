@@ -197,8 +197,10 @@ tr > :first-child { padding-left: 20px; text-align: left; position: sticky; left
 tr > :last-child { padding-right: 17px; text-align: right; white-space: nowrap; }
 thead th { background: var(--soft); font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; }
 thead th:first-child, .state { text-align: left; }
-thead th:nth-child(3), .state { min-width: 112px; text-align: left; }
-thead th:nth-child(4), td:nth-child(4) { border-left: 1px solid var(--line); }
+.state { min-width: 112px; text-align: left; }
+.routes-table thead .state-col { min-width: 112px; text-align: left; }
+.routes-table .first-path { border-left: 1px solid var(--line); }
+.routes-table .node-type { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .02em; }
 tbody th, td { border-top: 1px solid var(--line-soft); background: var(--surface); }
 tbody tr:hover > * { background: var(--surface-hover); }
 .node, .via, .relay-name, #connections span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -235,6 +237,8 @@ tbody tr:hover > * { background: var(--surface-hover); }
 #connections strong { font-weight: 650; text-align: right; }
 #connections small { display: block; margin-top: 2px; font-weight: 400; }
 .balancers-table td, .balancers-table th { vertical-align: middle; }
+.balancers-table thead th:nth-child(3) { min-width: 112px; text-align: left; }
+.balancers-table thead th:nth-child(4) { border-left: 1px solid var(--line); }
 .balancers-table td:nth-child(6), .balancers-table th:nth-child(6) { text-align: left; min-width: 185px; }
 .balancers-table td small { display: block; margin-top: 2px; }
 .balancers-table .stale-note { color: var(--amber-stale); font-size: 11px; font-weight: 600; }
@@ -278,6 +282,9 @@ summary { color: var(--blue); font-weight: 600; font-size: 13px; }
 .notice { color: var(--amber-text); background: var(--amber-bg); }
 .error { color: var(--red-text); background: var(--red-soft); }
 form > .error { margin: 6px 22px 14px; max-height: 18vh; overflow: auto; }
+#trust-box { display: grid; gap: 8px; }
+#trust-box p { margin: 0; }
+#trust-confirm-label { font-size: 13px; }
 #toast:not(:empty) { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--ink); color: white; padding: 10px 16px; border-radius: 9px; z-index: 2; }
 
 @media (max-width: 950px) {
@@ -320,8 +327,12 @@ form > .error { margin: 6px 22px 14px; max-height: 18vh; overflow: auto; }
   .port { grid-row: 2; grid-column: 1; align-self: center; text-align: left; }
   .port::before { content: "SOCKS5 "; color: var(--muted); font-size: 11px; }
   .state { grid-row: 2; grid-column: 2; }
-  td.state:nth-child(3) { text-align: right; min-width: 0; }
   .actions { grid-row: 1; grid-column: 2; z-index: 2; justify-self: end; }
+  .routes-table .node-type { grid-row: 2; grid-column: 1 / -1; text-align: left; }
+  .routes-table .node-type::before { content: "Тип: "; color: var(--muted); font-size: 11px; font-weight: 500; letter-spacing: 0; }
+  .routes-table .port { grid-row: 3; grid-column: 1; }
+  .routes-table .state { grid-row: 3; grid-column: 2; text-align: right; min-width: 0; }
+  .routes-table .actions { grid-row: 1; grid-column: 2; }
   .path { padding-top: 6px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
   .path .relay-name { display: block; padding: 6px 4px 2px; font-size: 12px; color: var(--muted); }
   .probe { width: calc(100% - 8px); margin-bottom: 4px; }
