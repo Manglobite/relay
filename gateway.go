@@ -20,10 +20,26 @@ type event struct {
 	Message string    `json:"message"`
 }
 
+type entityKind uint8
+
+const (
+	kindNode entityKind = iota + 1
+	kindBalancer
+)
+
+type listenerKey struct {
+	kind entityKind
+	id   string
+}
+
 type listener struct {
 	net.Listener
-	port        uint16
-	connections atomic.Int64
+	key  listenerKey
+	port uint16
+}
+
+type counter struct {
+	n atomic.Int64
 }
 
 type gateway struct {
@@ -36,26 +52,52 @@ type gateway struct {
 
 	// Serializes config transactions and selection. Never held during probes,
 	// client handshakes or forwarding.
-	mu        sync.Mutex
-	nodes     []node
-	listeners map[string]*listener
-	netw      *network
-	routes    routes
-	active    map[string]path
-	events    []event
-	running   int
+	mu               sync.Mutex
+	nodes            []node
+	balancers        []balancer
+	listeners        map[listenerKey]*listener
+	inputCounters    map[listenerKey]*counter
+	exitCounters     map[string]*counter
+	balancerRetries  map[string]*counter
+	balancerFailed   map[string]*counter
+	balancerReady    map[string]bool
+	totalConnections atomic.Int64
+	netw             *network
+	routes           routes
+	active           map[string]path
+	events           []event
+	running          int
 }
+
+type storageError struct {
+	err error
+}
+
+func (e *storageError) Error() string {
+	return "ошибка сохранения в базе данных"
+}
+func (e *storageError) Unwrap() error { return e.err }
 
 func startGateway(parent context.Context, db *sql.DB, cfg settings) (*gateway, error) {
 	nodes, err := loadNodes(db)
 	if err != nil {
 		return nil, err
 	}
+	balancers, err := loadBalancers(db)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(parent)
-	g := &gateway{ctx: ctx, cancel: cancel, cfg: cfg, db: db, wake: make(chan struct{}, 1)}
+	g := &gateway{
+		ctx: ctx, cancel: cancel, cfg: cfg, db: db, wake: make(chan struct{}, 1),
+		listeners: map[listenerKey]*listener{}, inputCounters: map[listenerKey]*counter{},
+		exitCounters: map[string]*counter{}, balancerRetries: map[string]*counter{},
+		balancerFailed: map[string]*counter{}, balancerReady: map[string]bool{},
+		routes: routes{}, active: map[string]path{},
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if err := g.apply(nodes, nil); err != nil {
+	if err := g.apply(nodes, balancers, true, nil); err != nil {
 		cancel()
 		return nil, err
 	}
@@ -69,7 +111,9 @@ func (g *gateway) close() {
 	for _, l := range g.listeners {
 		l.Close()
 	}
-	g.netw.scope.Close()
+	if g.netw != nil {
+		g.netw.scope.Close()
+	}
 	g.mu.Unlock()
 	g.tasks.Wait()
 }
@@ -87,6 +131,7 @@ type nodeInput struct {
 }
 
 var errUnknownNode = errors.New("узел не найден")
+var errUnknownBalancer = errors.New("балансировщик не найден")
 
 // Blank ID creates a node. A nil input deletes an existing node.
 func (g *gateway) change(id string, input *nodeInput) error {
@@ -122,10 +167,45 @@ func (g *gateway) change(id string, input *nodeInput) error {
 		}
 		nodes[i] = n
 	}
-	if err := g.apply(nodes, func() error { return saveNode(g.db, n, input == nil) }); err != nil {
+	if err := g.apply(nodes, slices.Clone(g.balancers), true, func() error { return saveNode(g.db, n, input == nil) }); err != nil {
 		return err
 	}
 	g.event(fmt.Sprintf("%s узел %s (:%d)", verb, n.Name, n.ListenPort))
+	return nil
+}
+
+// Blank ID creates a balancer when remove is false. remove deletes an existing balancer.
+func (g *gateway) changeBalancer(id, name string, port uint16, policy string, remove bool) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.ctx.Err() != nil {
+		return errors.New("gateway остановлен")
+	}
+	balancers := slices.Clone(g.balancers)
+	i := slices.IndexFunc(balancers, func(b balancer) bool { return b.ID == id })
+	verb := "Обновлён"
+	var b balancer
+	if id == "" && !remove {
+		i = len(balancers)
+		b = balancer{ID: rand.Text(), Name: name, ListenPort: port, Policy: policy}
+		balancers = append(balancers, b)
+		verb = "Добавлен"
+	} else if i < 0 {
+		return errUnknownBalancer
+	} else {
+		b = balancers[i]
+		if remove {
+			balancers = slices.Delete(balancers, i, i+1)
+			verb = "Удалён"
+		} else {
+			b.Name, b.ListenPort, b.Policy = name, port, policy
+			balancers[i] = b
+		}
+	}
+	if err := g.apply(slices.Clone(g.nodes), balancers, false, func() error { return saveBalancer(g.db, b, remove) }); err != nil {
+		return err
+	}
+	g.event(fmt.Sprintf("%s балансировщик %s (:%d)", verb, b.Name, b.ListenPort))
 	return nil
 }
 
@@ -133,74 +213,158 @@ func sameTransport(a, b node) bool {
 	return a.ID == b.ID && a.Server == b.Server && a.ServerPort == b.ServerPort && a.ServerName == b.ServerName && a.Fingerprint == b.Fingerprint && a.Flow == b.Flow && a.credentials == b.credentials
 }
 
+func (g *gateway) syncCounters(nodes []node, balancers []balancer) {
+	desiredInput := make(map[listenerKey]bool, len(nodes)+len(balancers))
+	nodeIDs := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		key := listenerKey{kindNode, n.ID}
+		desiredInput[key] = true
+		nodeIDs[n.ID] = true
+		if g.inputCounters[key] == nil {
+			g.inputCounters[key] = &counter{}
+		}
+		if g.exitCounters[n.ID] == nil {
+			g.exitCounters[n.ID] = &counter{}
+		}
+	}
+	balancerIDs := make(map[string]bool, len(balancers))
+	for _, b := range balancers {
+		key := listenerKey{kindBalancer, b.ID}
+		desiredInput[key] = true
+		balancerIDs[b.ID] = true
+		if g.inputCounters[key] == nil {
+			g.inputCounters[key] = &counter{}
+		}
+		if g.balancerRetries[b.ID] == nil {
+			g.balancerRetries[b.ID] = &counter{}
+		}
+		if g.balancerFailed[b.ID] == nil {
+			g.balancerFailed[b.ID] = &counter{}
+		}
+	}
+	for key := range g.inputCounters {
+		if !desiredInput[key] {
+			delete(g.inputCounters, key)
+		}
+	}
+	for id := range g.exitCounters {
+		if !nodeIDs[id] {
+			delete(g.exitCounters, id)
+		}
+	}
+	for id := range g.balancerRetries {
+		if !balancerIDs[id] {
+			delete(g.balancerRetries, id)
+		}
+	}
+	for id := range g.balancerFailed {
+		if !balancerIDs[id] {
+			delete(g.balancerFailed, id)
+		}
+	}
+}
+
 // Prepare every outbound and reserve new ports before committing SQLite. A
 // rejected update leaves both the previous generation and its sockets intact.
-func (g *gateway) apply(nodes []node, persist func() error) error {
-	if err := validate(nodes); err != nil {
+func (g *gateway) apply(nodes []node, balancers []balancer, rebuild bool, persist func() error) error {
+	if err := validateConfig(nodes, balancers); err != nil {
 		return err
 	}
-	netw, err := buildNetwork(g.ctx, nodes)
-	if err != nil {
-		return err
+	var netw *network
+	var err error
+	netwOwned := false
+	if rebuild {
+		netw, err = buildNetwork(g.ctx, nodes)
+		if err != nil {
+			return err
+		}
+		netwOwned = true
+	} else {
+		netw = g.netw
 	}
-	listeners := make(map[string]*listener)
-	committed := false
-	defer func() {
-		if !committed {
-			for id, l := range listeners {
-				if l != g.listeners[id] {
-					l.Close()
-				}
+	cleanupNew := func(listeners map[listenerKey]*listener) {
+		for key, l := range listeners {
+			if g.listeners[key] != l {
+				l.Close()
 			}
+		}
+		if netwOwned && netw != nil {
 			netw.scope.Close()
 		}
-	}()
-	unchanged := map[string]bool{"": true}
-	for _, n := range nodes {
-		unchanged[n.ID] = sameTransport(n, findNode(g.nodes, n.ID))
-		l := g.listeners[n.ID]
-		if l == nil || l.port != n.ListenPort {
-			ln, err := net.Listen("tcp", net.JoinHostPort(g.cfg.listenHost, strconv.Itoa(int(n.ListenPort))))
-			if err != nil {
-				return fmt.Errorf("не удалось открыть SOCKS-порт %d: %w", n.ListenPort, err)
-			}
-			l = &listener{Listener: ln, port: n.ListenPort}
+	}
+	listeners := make(map[listenerKey]*listener, len(nodes)+len(balancers))
+	open := func(key listenerKey, port uint16, owner string) error {
+		if old := g.listeners[key]; old != nil && old.port == port {
+			listeners[key] = old
+			return nil
 		}
-		listeners[n.ID] = l
+		ln, err := net.Listen("tcp", net.JoinHostPort(g.cfg.listenHost, strconv.Itoa(int(port))))
+		if err != nil {
+			return fmt.Errorf("не удалось открыть SOCKS-порт %d (%s): %w", port, owner, err)
+		}
+		listeners[key] = &listener{Listener: ln, key: key, port: port}
+		return nil
+	}
+	for _, n := range nodes {
+		if err := open(listenerKey{kindNode, n.ID}, n.ListenPort, n.Name); err != nil {
+			cleanupNew(listeners)
+			return err
+		}
+	}
+	for _, b := range balancers {
+		if err := open(listenerKey{kindBalancer, b.ID}, b.ListenPort, b.Name); err != nil {
+			cleanupNew(listeners)
+			return err
+		}
 	}
 	if persist != nil {
 		if err := persist(); err != nil {
-			return errors.New("ошибка сохранения в SQLite")
+			cleanupNew(listeners)
+			log.Printf("SQLite: %v", err)
+			return &storageError{err: err}
 		}
 	}
-	committed = true
 	previous := g.listeners
-	for id, l := range previous {
-		if l != listeners[id] {
+	oldNetw := g.netw
+	for key, l := range previous {
+		if listeners[key] != l {
 			l.Close()
 		}
 	}
-	if g.netw != nil {
-		g.netw.scope.Close()
+	if rebuild && oldNetw != nil && oldNetw != netw {
+		oldNetw.scope.Close()
 	}
-	rs := make(routes)
-	for p, dial := range netw.dials {
-		r := &route{path: p, dial: dial}
-		if old := g.routes[p]; old != nil && unchanged[p.exit] && unchanged[p.via] {
-			r.health = old.health
-			r.lastStart = old.checked
+	rs := g.routes
+	active := g.active
+	if rebuild {
+		unchanged := map[string]bool{"": true}
+		for _, n := range nodes {
+			unchanged[n.ID] = sameTransport(n, findNode(g.nodes, n.ID))
 		}
-		rs[p] = r
+		rs = make(routes)
+		for p, dial := range netw.dials {
+			r := &route{path: p, dial: dial}
+			if old := g.routes[p]; old != nil && unchanged[p.exit] && unchanged[p.via] {
+				r.health = old.health
+				r.lastStart = old.checked
+			}
+			rs[p] = r
+		}
+		active = make(map[string]path, len(nodes))
+		for _, n := range nodes {
+			active[n.ID] = g.active[n.ID]
+		}
 	}
-	active := make(map[string]path)
-	for _, n := range nodes {
-		active[n.ID] = g.active[n.ID]
+	g.nodes, g.balancers, g.netw, g.listeners = nodes, balancers, netw, listeners
+	g.routes, g.active = rs, active
+	g.syncCounters(nodes, balancers)
+	if rebuild {
+		g.selectRoutes()
 	}
-	g.nodes, g.routes, g.netw, g.active, g.listeners = nodes, rs, netw, active, listeners
-	g.selectRoutes()
-	for id, l := range listeners {
-		if previous[id] != l {
-			g.tasks.Go(func() { g.accept(id, l) })
+	g.updateBalancerStatuses(time.Now(), persist == nil)
+	for key, l := range listeners {
+		if previous[key] != l {
+			g.tasks.Go(func() { g.accept(key, l) })
 		}
 	}
 	g.notify()

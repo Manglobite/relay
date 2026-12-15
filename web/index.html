@@ -70,6 +70,30 @@
       </div>
     </section>
 
+    <section class="panel" aria-labelledby="balancers-title">
+      <div class="panel-head">
+        <h2 id="balancers-title">Балансировочные порты</h2>
+        <button id="add-balancer" disabled><svg aria-hidden="true"><use href="#plus"/></svg>Добавить порт</button>
+      </div>
+      <p class="empty" id="balancers-empty">Балансировочных портов пока нет.</p>
+      <div class="matrix-scroll" id="balancers-scroll" tabindex="0" role="region" aria-label="Балансировочные порты" hidden>
+        <table class="balancers-table" aria-labelledby="balancers-title">
+          <thead><tr>
+            <th scope="col">Имя</th>
+            <th scope="col">SOCKS5</th>
+            <th scope="col">Политика</th>
+            <th scope="col">Статус</th>
+            <th scope="col">Выходы</th>
+            <th scope="col">Предпочтительный</th>
+            <th scope="col">Соединения</th>
+            <th scope="col">Повторы / ошибки</th>
+            <th scope="col">Действия</th>
+          </tr></thead>
+          <tbody id="balancer-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
     <div class="activity">
       <section class="panel" aria-labelledby="connections-title">
         <div class="panel-head"><h2 id="connections-title">Активные соединения</h2></div>
@@ -133,9 +157,32 @@
     </form>
   </dialog>
 
+  <dialog id="balancer-editor" aria-labelledby="balancer-form-title">
+    <form method="post" autocomplete="off" spellcheck="false">
+      <div class="dialog-head">
+        <h2 id="balancer-form-title">Добавить балансировочный порт</h2>
+        <button class="icon-button" type="button" data-close aria-label="Закрыть"><svg aria-hidden="true"><use href="#close"/></svg></button>
+      </div>
+      <div class="dialog-body">
+        <div class="fields">
+          <label>Имя<input id="balancer-name" required autofocus placeholder="Например, Auto"></label>
+          <label>Порт SOCKS5<input id="balancer-listen-port" type="number" min="1024" max="65535" required></label>
+          <label class="full">Политика<select id="balancer-policy"><option value="fastest">fastest — лучший доступный выход</option></select></label>
+        </div>
+        <p class="hint" id="balancer-hint"></p>
+        <p class="hint">Fastest выбирает лучший по метрикам выход и не распределяет нагрузку между узлами.</p>
+      </div>
+      <p id="balancer-form-error" role="alert" class="error" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" data-close>Отмена</button>
+        <button class="primary" type="submit">Добавить порт</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="confirmation" aria-labelledby="delete-title" aria-describedby="delete-text">
     <form method="post">
-      <div class="dialog-head"><h2 id="delete-title">Удалить узел?</h2></div>
+      <div class="dialog-head"><h2 id="delete-title">Удалить?</h2></div>
       <div class="dialog-body"><p id="delete-text"></p></div>
       <p id="delete-error" role="alert" class="error" hidden></p>
       <div class="dialog-actions">

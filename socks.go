@@ -14,7 +14,7 @@ import (
 	"github.com/sagernet/sing/protocol/socks/socks5"
 )
 
-func (g *gateway) accept(id string, l *listener) {
+func (g *gateway) accept(key listenerKey, l *listener) {
 	for {
 		client, err := l.Accept()
 		if err != nil {
@@ -25,11 +25,16 @@ func (g *gateway) accept(id string, l *listener) {
 			time.Sleep(200 * time.Millisecond)
 			continue
 		}
-		g.tasks.Go(func() { g.serveSOCKS(id, l, client) })
+		g.tasks.Go(func() { g.serveSOCKS(key, l, client) })
 	}
 }
 
-func (g *gateway) serveSOCKS(id string, l *listener, c net.Conn) {
+type session struct {
+	remote net.Conn
+	exit   string
+}
+
+func (g *gateway) serveSOCKS(key listenerKey, l *listener, c net.Conn) {
 	defer c.Close()
 	stop := context.AfterFunc(g.ctx, func() { c.Close() })
 	defer stop()
@@ -56,46 +61,106 @@ func (g *gateway) serveSOCKS(id string, l *listener, c net.Conn) {
 		return
 	}
 	c.SetDeadline(time.Now().Add(2*g.cfg.timeout + time.Second))
-	remote := g.connect(id, l, req.Destination)
+	remote := g.connect(key, l, req.Destination)
 	if remote == nil {
+		if key.kind == kindBalancer {
+			g.mu.Lock()
+			if failed := g.balancerFailed[key.id]; failed != nil {
+				failed.n.Add(1)
+			}
+			g.mu.Unlock()
+		}
 		socks5.WriteResponse(c, socks5.Response{ReplyCode: socks5.ReplyCodeNetworkUnreachable})
 		return
 	}
-	defer remote.Close()
+	defer remote.remote.Close()
 	if socks5.WriteResponse(c, socks5.Response{ReplyCode: socks5.ReplyCodeSuccess}) != nil {
 		return
 	}
+	inCounter, exitCounter := g.trackConnection(key, remote.exit)
+	defer g.untrackConnection(inCounter, exitCounter)
 	c.SetDeadline(time.Time{})
-	l.connections.Add(1)
-	defer l.connections.Add(-1)
-	bufio.CopyConn(g.ctx, c, remote)
+	bufio.CopyConn(g.ctx, c, remote.remote)
 }
 
-// Retry one already verified alternate path only before SOCKS success. Never
-// re-send user bytes, change the exit, or call the host resolver for a domain.
-func (g *gateway) connect(id string, l *listener, dst M.Socksaddr) net.Conn {
-	var exclude path
-	for range 2 {
+func (g *gateway) trackConnection(key listenerKey, exit string) (*counter, *counter) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	in := g.inputCounters[key]
+	if in != nil {
+		in.n.Add(1)
+	}
+	exitC := g.exitCounters[exit]
+	if exitC != nil {
+		exitC.n.Add(1)
+	}
+	g.totalConnections.Add(1)
+	return in, exitC
+}
+
+func (g *gateway) untrackConnection(in, exit *counter) {
+	if in != nil {
+		in.n.Add(-1)
+	}
+	if exit != nil {
+		exit.n.Add(-1)
+	}
+	g.totalConnections.Add(-1)
+}
+
+// Retry one alternate route only before SOCKS success. Never re-send user
+// bytes, change the fixed exit, or call the host resolver for a domain.
+func (g *gateway) connect(key listenerKey, l *listener, dst M.Socksaddr) *session {
+	var failed path
+	for attempt := 0; attempt < 2; attempt++ {
 		g.mu.Lock()
-		if g.listeners[id] != l || g.ctx.Err() != nil {
+		if g.listeners[key] != l || g.ctx.Err() != nil {
 			g.mu.Unlock()
 			return nil
 		}
-		r := g.routes[g.routes.choose(id, g.active[id], exclude)]
-		g.mu.Unlock()
-		if r == nil {
+		now := time.Now()
+		var p path
+		if key.kind == kindNode {
+			exclude := path{}
+			if attempt > 0 {
+				exclude = failed
+			}
+			p = g.routes.choose(key.id, g.active[key.id], exclude)
+		} else {
+			if attempt == 0 {
+				p, _ = g.selectBalancerPath(now)
+			} else {
+				p, _ = g.selectBalancerRetry(now, failed)
+				if p.exit != "" {
+					if c := g.balancerRetries[key.id]; c != nil {
+						c.n.Add(1)
+					}
+				}
+			}
+		}
+		if p.exit == "" {
+			g.mu.Unlock()
 			return nil
 		}
+		r := g.routes[p]
+		if r == nil || !g.routes.usable(r) {
+			g.mu.Unlock()
+			return nil
+		}
+		dial := r.dial
+		g.mu.Unlock()
 		ctx, cancel := context.WithTimeout(g.ctx, g.cfg.timeout)
-		remote, err := r.dial(ctx, dst)
+		remote, err := dial(ctx, dst)
 		cancel()
 		if err == nil {
-			return remote
+			return &session{remote: remote, exit: p.exit}
 		}
-		exclude = r.path
+		failed = p
 		g.mu.Lock()
-		if g.routes[r.path] == r {
-			g.expedite(id)
+		if g.routes[p] == r {
+			now := time.Now()
+			g.markPathClientError(p, now)
+			g.expedite(p.exit)
 			g.notify()
 		}
 		g.mu.Unlock()

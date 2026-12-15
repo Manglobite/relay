@@ -42,6 +42,15 @@ type node struct {
 	credentials
 }
 
+type balancer struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	ListenPort uint16 `json:"listen_port"`
+	Policy     string `json:"policy"`
+}
+
+const maxBalancers = 32
+
 func findNode(nodes []node, id string) node {
 	for _, n := range nodes {
 		if n.ID == id {
@@ -95,6 +104,48 @@ func validate(nodes []node) error {
 	return nil
 }
 
+func validateBalancers(balancers []balancer) error {
+	if len(balancers) > maxBalancers {
+		return errors.New("допустимо не более 32 балансировщиков")
+	}
+	ids, names, ports := map[string]bool{}, map[string]bool{}, map[uint16]bool{}
+	for _, b := range balancers {
+		if b.ID == "" || ids[b.ID] || strings.Contains(b.ID, "/") {
+			return errors.New("некорректный ID балансировщика")
+		}
+		if b.Name == "" || strings.TrimSpace(b.Name) != b.Name || len(b.Name) > 128 || strings.IndexFunc(b.Name, unicode.IsControl) >= 0 || names[strings.ToLower(b.Name)] {
+			return errors.New("укажите уникальное имя балансировщика до 128 байт")
+		}
+		if b.ListenPort < 1024 || ports[b.ListenPort] {
+			return errors.New("нужен уникальный SOCKS-порт балансировщика от 1024 до 65535")
+		}
+		if b.Policy != "fastest" {
+			return errors.New("неизвестная политика балансировщика")
+		}
+		ids[b.ID], names[strings.ToLower(b.Name)], ports[b.ListenPort] = true, true, true
+	}
+	return nil
+}
+
+func validateConfig(nodes []node, balancers []balancer) error {
+	if err := validate(nodes); err != nil {
+		return err
+	}
+	if err := validateBalancers(balancers); err != nil {
+		return err
+	}
+	nodeByPort := make(map[uint16]node, len(nodes))
+	for _, n := range nodes {
+		nodeByPort[n.ListenPort] = n
+	}
+	for _, b := range balancers {
+		if n, ok := nodeByPort[b.ListenPort]; ok {
+			return fmt.Errorf("порт SOCKS %d уже используется узлом %q", b.ListenPort, n.Name)
+		}
+	}
+	return nil
+}
+
 // SQLite contains credentials. Create the file with restrictive permissions
 // before the driver opens it, irrespective of the user's umask.
 func openDB(filename string) (*sql.DB, error) {
@@ -118,8 +169,11 @@ func openDB(filename string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, config TEXT NOT NULL)`)
-	if err != nil {
+	if _, err = db.Exec(`CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, config TEXT NOT NULL)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err = db.Exec(`CREATE TABLE IF NOT EXISTS balancers (id TEXT PRIMARY KEY, config TEXT NOT NULL)`); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -158,5 +212,40 @@ func saveNode(db *sql.DB, n node, remove bool) error {
 		return err
 	}
 	_, err = db.Exec(`INSERT INTO nodes(id,config) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config`, n.ID, string(data))
+	return err
+}
+
+func loadBalancers(db *sql.DB) ([]balancer, error) {
+	rows, err := db.Query(`SELECT id, config FROM balancers ORDER BY rowid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var balancers []balancer
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if err = rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		var b balancer
+		if json.Unmarshal(raw, &b) != nil || b.ID != id {
+			return nil, fmt.Errorf("повреждена запись балансировщика №%d", len(balancers)+1)
+		}
+		balancers = append(balancers, b)
+	}
+	return balancers, rows.Err()
+}
+
+func saveBalancer(db *sql.DB, b balancer, remove bool) error {
+	if remove {
+		_, err := db.Exec(`DELETE FROM balancers WHERE id = ?`, b.ID)
+		return err
+	}
+	data, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`INSERT INTO balancers(id,config) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config`, b.ID, string(data))
 	return err
 }

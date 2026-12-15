@@ -92,11 +92,12 @@ func TestProbeDoesNotFollowRedirectOrUseHostDNS(t *testing.T) {
 }
 
 func TestConnectRetriesOnlySameExit(t *testing.T) {
-	l := &listener{}
+	key := listenerKey{kindNode, "fin"}
+	l := &listener{key: key}
 	direct := path{exit: "fin"}
 	via := path{"fin", "ger"}
 	ger := path{exit: "ger"}
-	g := &gateway{ctx: t.Context(), cfg: testSettings(), listeners: map[string]*listener{"fin": l}, routes: routes{}, active: map[string]path{"fin": direct}}
+	g := &gateway{ctx: t.Context(), cfg: testSettings(), listeners: map[listenerKey]*listener{key: l}, routes: routes{}, active: map[string]path{"fin": direct}}
 	var got []path
 	left, right := net.Pipe()
 	defer left.Close()
@@ -110,7 +111,7 @@ func TestConnectRetriesOnlySameExit(t *testing.T) {
 			return left, nil
 		}}
 	}
-	if c := g.connect("fin", l, M.ParseSocksaddr("example.test:443")); c != left || !slices.Equal(got, []path{direct, via}) {
+	if c := g.connect(key, l, M.ParseSocksaddr("example.test:443")); c == nil || c.remote != left || c.exit != "fin" || !slices.Equal(got, []path{direct, via}) {
 		t.Fatalf("dialed %v", got)
 	}
 }

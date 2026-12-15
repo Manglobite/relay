@@ -2,6 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const editor = $('editor');
+const balancerEditor = $('balancer-editor');
 const confirmation = $('confirmation');
 const probe = $('probe');
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
@@ -141,19 +142,81 @@ function renderMatrix(nodes) {
   if (probe.open) showProbe();
 }
 
-function renderActivity(nodes, events, now) {
-  const max = Math.max(1, ...nodes.map(n => n.connections));
-  $('connections').replaceChildren(...nodes.map(({ name, connections }) => {
+let balancerLayoutKey;
+
+function buildBalancers(balancers) {
+  $('balancer-rows').replaceChildren(...balancers.map(({ id, name }) => {
+    const row = element('tr');
+    const head = element('th');
+    head.scope = 'row';
+    head.append(element('span', 'node', name));
+    row.append(head);
+    row.insertCell(); // port
+    row.insertCell(); // policy
+    row.insertCell().className = 'state';
+    row.insertCell(); // exits
+    row.insertCell(); // preferred
+    row.insertCell(); // connections
+    row.insertCell(); // retries / errors
+    const actions = row.insertCell();
+    actions.className = 'actions';
+    actions.append(action('edit', `Изменить балансировочный порт ${name}`, () => openBalancerEditor(id)),
+      action('trash', `Удалить балансировочный порт ${name}`, () => confirmDeleteBalancer(id)));
+    return row;
+  }));
+}
+
+function renderBalancers(balancers, nodes) {
+  const key = JSON.stringify(balancers.map(b => [b.id, b.name, b.listen_port, b.policy]));
+  if (key !== balancerLayoutKey) {
+    buildBalancers(balancers);
+    balancerLayoutKey = key;
+    $('balancers-scroll').hidden = !balancers.length;
+    message($('balancers-empty'), balancers.length ? '' : 'Балансировочных портов пока нет. Добавьте порт для автоматического выбора выхода.');
+  }
+  const byID = new Map(nodes.map(n => [n.id, n.name]));
+  balancers.forEach((b, i) => {
+    const { cells } = $('balancer-rows').rows[i];
+    cells[1].replaceChildren(element('code', '', b.listen_port));
+    cells[2].textContent = b.policy;
+    cells[3].replaceChildren(element('span', `badge ${b.status === 'READY' ? 'ready' : 'no_route'}`, b.status));
+    cells[4].textContent = b.stale_exits ? `${b.healthy_exits} (${b.stale_exits} устар.)` : String(b.healthy_exits);
+    const preferred = cells[5];
+    preferred.replaceChildren();
+    if (b.preferred_exit) {
+      const exit = byID.get(b.preferred_exit) || b.preferred_exit;
+      const via = b.preferred_via ? ` через ${byID.get(b.preferred_via) || b.preferred_via}` : '';
+      preferred.append(element('span', '', `${exit}${via}`), element('small', '', `${number.format(b.latency_ms)} мс`));
+      if (b.preferred_stale) preferred.append(element('span', 'stale-note', 'Метрики устарели'));
+      preferred.title = b.preferred_checked_at ? `Проверено: ${new Date(b.preferred_checked_at).toLocaleString('ru-RU')}` : '';
+    } else {
+      preferred.append(element('span', 'missing', '—'));
+      preferred.title = '';
+    }
+    cells[6].textContent = number.format(b.connections);
+    cells[7].textContent = `${number.format(b.retries_total)} / ${number.format(b.failed_total)}`;
+  });
+}
+
+function renderActivity(nodes, balancers, events, now) {
+  const entries = [
+    ...nodes.map(n => ({ name: n.name, connections: n.connections, detail: `вход ${number.format(n.connections)} · выход ${number.format(n.exit_connections ?? 0)}` })),
+    ...balancers.map(b => ({ name: b.name, connections: b.connections, detail: `балансировщик · ${b.status}` })),
+  ];
+  const max = Math.max(1, ...entries.map(e => e.connections));
+  $('connections').replaceChildren(...entries.map(({ name, connections, detail }) => {
     const item = element('li');
     const bar = element('progress');
     bar.max = max;
     bar.value = connections;
     bar.setAttribute('aria-hidden', 'true');
-    item.title = name;
-    item.append(element('span', '', name), bar, element('strong', '', number.format(connections)));
+    const label = element('span');
+    label.append(document.createTextNode(name), element('small', '', detail));
+    item.title = `${name} · ${detail}`;
+    item.append(label, bar, element('strong', '', number.format(connections)));
     return item;
   }));
-  if (!nodes.length) $('connections').append(element('li', 'empty', 'Нет активных соединений'));
+  if (!entries.length) $('connections').append(element('li', 'empty', 'Нет активных соединений'));
   $('events').replaceChildren(...events.map(({ time, message }) => {
     const date = new Date(time);
     const day = date.toDateString() === now.toDateString() ? '' : `${date.toLocaleDateString('ru-RU')} `;
@@ -168,19 +231,22 @@ function renderActivity(nodes, events, now) {
 
 function render(snapshot) {
   const now = new Date();
-  const nodes = (snapshot.nodes ?? []).map(n => ({ ...n, routes: n.routes ?? [] }));
-  state = { ...snapshot, nodes };
+  const nodes = (snapshot.nodes ?? []).map(n => ({ ...n, routes: n.routes ?? [], exit_connections: n.exit_connections ?? 0 }));
+  const balancers = snapshot.balancers ?? [];
+  state = { ...snapshot, nodes, balancers };
   $('host').textContent = state.listen_host;
   $('total').textContent = number.format(nodes.length);
   for (const [status, id] of Object.entries({ DIRECT: 'direct-count', RELAY: 'relay-count', NO_ROUTE: 'lost-count' })) {
     $(id).textContent = number.format(nodes.filter(n => n.status === status).length);
   }
-  $('connection-count').textContent = number.format(nodes.reduce((sum, n) => sum + n.connections, 0));
+  $('connection-count').textContent = number.format(snapshot.total_connections ?? nodes.reduce((sum, n) => sum + n.connections, 0));
   renderMatrix(nodes);
-  renderActivity(nodes, state.events ?? [], now);
+  renderBalancers(balancers, nodes);
+  renderActivity(nodes, balancers, state.events ?? [], now);
   $('updated').textContent = clock.format(now);
   $('updated').dateTime = now.toISOString();
   $('add').disabled = false;
+  $('add-balancer').disabled = false;
   message($('warning'));
 }
 
@@ -342,6 +408,17 @@ $('parse').onclick = async () => {
   }
 };
 
+function portUsed(port, kind, id) {
+  const numberPort = Number(port);
+  return state.nodes.some(n => !(kind === 'node' && n.id === id) && n.listen_port === numberPort) ||
+    (state.balancers ?? []).some(b => !(kind === 'balancer' && b.id === id) && b.listen_port === numberPort);
+}
+
+function nextFreePort(port = 29080) {
+  while (portUsed(port, '', '')) port++;
+  return port;
+}
+
 function openEditor(id = '') {
   const node = state.nodes.find(n => n.id === id);
   editor.dataset.id = id;
@@ -353,10 +430,7 @@ function openEditor(id = '') {
     for (const key of ['name', 'listen_port', ...remoteFields]) $(key).value = node[key];
     $('relay_enabled').checked = node.relay_enabled;
   } else {
-    const ports = new Set(state.nodes.map(n => n.listen_port));
-    let port = 29080;
-    while (ports.has(port)) port++;
-    $('listen_port').value = port;
+    $('listen_port').value = nextFreePort();
   }
   editor.showModal();
 }
@@ -364,8 +438,67 @@ function openEditor(id = '') {
 function confirmDelete(id) {
   const node = state.nodes.find(n => n.id === id);
   confirmation.dataset.id = id;
+  confirmation.dataset.kind = 'node';
+  $('delete-title').textContent = 'Удалить узел?';
   $('delete-text').textContent = `Узел «${node.name}» и его порт SOCKS5 ${node.listen_port} станут недоступны. Это действие нельзя отменить.`;
   confirmation.showModal();
+}
+
+function updateBalancerHint() {
+  const port = $('balancer-listen-port').valueAsNumber;
+  if (!state || !Number.isInteger(port) || port < 1024 || port > 65535) {
+    $('balancer-hint').textContent = '';
+    return;
+  }
+  $('balancer-hint').textContent = `Клиент: socks5h://${address(state.listen_host, port)}`;
+}
+
+function openBalancerEditor(id = '') {
+  const balancer = (state.balancers ?? []).find(b => b.id === id);
+  balancerEditor.dataset.id = id;
+  $('balancer-form-title').textContent = balancer ? 'Изменить балансировочный порт' : 'Добавить балансировочный порт';
+  balancerEditor.querySelector('[type=submit]').textContent = balancer ? 'Сохранить' : 'Добавить порт';
+  if (balancer) {
+    $('balancer-name').value = balancer.name;
+    $('balancer-listen-port').value = balancer.listen_port;
+    $('balancer-policy').value = balancer.policy;
+  } else {
+    $('balancer-name').value = '';
+    $('balancer-listen-port').value = nextFreePort();
+    $('balancer-policy').value = 'fastest';
+  }
+  updateBalancerHint();
+  balancerEditor.showModal();
+}
+
+function confirmDeleteBalancer(id) {
+  const balancer = (state.balancers ?? []).find(b => b.id === id);
+  confirmation.dataset.id = id;
+  confirmation.dataset.kind = 'balancer';
+  $('delete-title').textContent = 'Удалить балансировочный порт?';
+  $('delete-text').textContent = `Балансировочный порт «${balancer.name}» (SOCKS5 ${balancer.listen_port}) перестанет принимать новые подключения. Уже установленные соединения могут завершиться.`;
+  confirmation.showModal();
+}
+
+function balancerPayload() {
+  const data = {
+    name: $('balancer-name').value.trim(),
+    listen_port: $('balancer-listen-port').valueAsNumber,
+    policy: $('balancer-policy').value,
+  };
+  if (!data.name) {
+    $('balancer-name').focus();
+    throw new Error('Укажите имя балансировщика.');
+  }
+  if (!Number.isInteger(data.listen_port) || data.listen_port < 1024 || data.listen_port > 65535) {
+    $('balancer-listen-port').focus();
+    throw new Error('Укажите порт SOCKS5 от 1024 до 65535.');
+  }
+  if (portUsed(data.listen_port, 'balancer', balancerEditor.dataset.id)) {
+    $('balancer-listen-port').focus();
+    throw new Error('Этот порт SOCKS5 уже используется узлом или другим балансировщиком.');
+  }
+  return data;
 }
 
 function payload() {
@@ -381,15 +514,15 @@ function payload() {
     $('server').focus();
     throw new Error('В поле сервера нужен IP-адрес, а не доменное имя. Укажите домен в SNI.');
   }
-  if (state.nodes.some(n => n.id !== editor.dataset.id && n.listen_port === data.listen_port)) {
+  if (portUsed(data.listen_port, 'node', editor.dataset.id)) {
     $('listen_port').focus();
-    throw new Error('Этот порт SOCKS5 уже используется другим узлом.');
+    throw new Error('Этот порт SOCKS5 уже используется узлом или балансировщиком.');
   }
   return data;
 }
 
-async function mutate(method, id, body) {
-  const path = id ? `/api/nodes/${encodeURIComponent(id)}` : '/api/nodes';
+async function mutate(kind, method, id, body) {
+  const path = id ? `/api/${kind}/${encodeURIComponent(id)}` : `/api/${kind}`;
   const response = await fetch(path, {
     method, redirect: 'error', headers: { 'X-Relay': '1', 'Content-Type': 'application/json' },
     body: body && JSON.stringify(body), signal: AbortSignal.timeout(20000),
@@ -415,15 +548,51 @@ for (const dialog of [editor, confirmation]) {
     event.preventDefault();
     if (submit.disabled) return;
     const id = dialog.dataset.id;
+    const kind = deleting ? (dialog.dataset.kind || 'node') : 'node';
+    const resource = kind === 'balancer' ? 'balancers' : 'nodes';
     const method = deleting ? 'DELETE' : id ? 'PUT' : 'POST';
     message(errorBox);
     try {
       const body = deleting ? undefined : payload();
       submit.disabled = true;
       form.inert = true;
-      await mutate(method, id, body);
+      await mutate(resource, method, id, body);
       dialog.close();
-      notify(deleting ? 'Узел удалён' : id ? 'Изменения сохранены' : 'Узел добавлен');
+      if (deleting) notify(kind === 'balancer' ? 'Балансировочный порт удалён' : 'Узел удалён');
+      else notify(id ? 'Изменения сохранены' : 'Узел добавлен');
+      refresh();
+    } catch (error) {
+      message(errorBox, error.message);
+    } finally {
+      form.inert = false;
+      submit.disabled = false;
+    }
+  };
+}
+
+{
+  const form = balancerEditor.querySelector('form');
+  const submit = form.querySelector('[type=submit]');
+  const errorBox = $('balancer-form-error');
+  balancerEditor.oncancel = event => { if (submit.disabled) event.preventDefault(); };
+  balancerEditor.onclose = () => {
+    form.reset();
+    message(errorBox);
+    $('balancer-hint').textContent = '';
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const id = balancerEditor.dataset.id;
+    const method = id ? 'PUT' : 'POST';
+    message(errorBox);
+    try {
+      const body = balancerPayload();
+      submit.disabled = true;
+      form.inert = true;
+      await mutate('balancers', method, id, body);
+      balancerEditor.close();
+      notify(id ? 'Балансировочный порт сохранён' : 'Балансировочный порт добавлен');
       refresh();
     } catch (error) {
       message(errorBox, error.message);
@@ -438,9 +607,13 @@ for (const button of document.querySelectorAll('[data-close]')) button.onclick =
 window.addEventListener('pagehide', () => {
   editor.close();
   editor.querySelector('form').reset();
+  balancerEditor.close();
+  balancerEditor.querySelector('form').reset();
   clearImport();
 });
 $('add').onclick = () => openEditor();
+$('add-balancer').onclick = () => openBalancerEditor();
+$('balancer-listen-port').oninput = updateBalancerHint;
 $('refresh-state').onclick = refresh;
 refresh();
 if ('EventSource' in window) {

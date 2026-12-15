@@ -29,26 +29,58 @@ type routeView struct {
 
 type nodeView struct {
 	fields
-	ID          string      `json:"id"`
-	Status      string      `json:"status"`
-	Via         string      `json:"via"`
-	Connections int64       `json:"connections"`
-	Routes      []routeView `json:"routes"`
+	ID              string      `json:"id"`
+	Status          string      `json:"status"`
+	Via             string      `json:"via"`
+	Connections     int64       `json:"connections"`
+	ExitConnections int64       `json:"exit_connections"`
+	Routes          []routeView `json:"routes"`
+}
+
+type balancerView struct {
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	ListenPort         uint16 `json:"listen_port"`
+	Policy             string `json:"policy"`
+	Status             string `json:"status"`
+	HealthyExits       int    `json:"healthy_exits"`
+	StaleExits         int    `json:"stale_exits"`
+	PreferredExit      string `json:"preferred_exit"`
+	PreferredVia       string `json:"preferred_via"`
+	LatencyMS          int64  `json:"latency_ms"`
+	PreferredCheckedAt string `json:"preferred_checked_at"`
+	PreferredStale     bool   `json:"preferred_stale"`
+	Connections        int64  `json:"connections"`
+	RetriesTotal       int64  `json:"retries_total"`
+	FailedTotal        int64  `json:"failed_total"`
 }
 
 type snapshot struct {
-	ListenHost string     `json:"listen_host"`
-	Nodes      []nodeView `json:"nodes"`
-	Events     []event    `json:"events"`
+	ListenHost       string         `json:"listen_host"`
+	TotalConnections int64          `json:"total_connections"`
+	Nodes            []nodeView     `json:"nodes"`
+	Balancers        []balancerView `json:"balancers"`
+	Events           []event        `json:"events"`
 }
 
 func (g *gateway) state() snapshot {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	s := snapshot{ListenHost: g.cfg.listenHost, Nodes: []nodeView{}, Events: append([]event{}, g.events...)}
+	now := time.Now()
+	s := snapshot{
+		ListenHost: g.cfg.listenHost, TotalConnections: g.totalConnections.Load(),
+		Nodes: []nodeView{}, Balancers: make([]balancerView, 0, len(g.balancers)),
+		Events: append([]event{}, g.events...),
+	}
 	for _, n := range g.nodes {
 		p := g.active[n.ID]
-		v := nodeView{fields: n.fields, ID: n.ID, Status: p.status(), Via: p.via, Connections: g.listeners[n.ID].connections.Load()}
+		v := nodeView{fields: n.fields, ID: n.ID, Status: p.status(), Via: p.via}
+		if c := g.inputCounters[listenerKey{kindNode, n.ID}]; c != nil {
+			v.Connections = c.n.Load()
+		}
+		if c := g.exitCounters[n.ID]; c != nil {
+			v.ExitConnections = c.n.Load()
+		}
 		for i := -1; i < len(g.nodes); i++ {
 			via := ""
 			if i >= 0 {
@@ -73,6 +105,43 @@ func (g *gateway) state() snapshot {
 		s.Nodes = append(s.Nodes, v)
 	}
 	slices.SortFunc(s.Nodes, func(a, b nodeView) int { return int(a.ListenPort) - int(b.ListenPort) })
+
+	for _, b := range g.balancers {
+		candidates := g.balancerCandidates(now, "")
+		v := balancerView{ID: b.ID, Name: b.Name, ListenPort: b.ListenPort, Policy: b.Policy, Status: "NO_ROUTE", HealthyExits: len(candidates)}
+		for _, c := range candidates {
+			if c.stale {
+				v.StaleExits++
+			}
+		}
+		if len(candidates) > 0 {
+			preferred := candidates[0]
+			v.Status = "READY"
+			v.PreferredExit = preferred.exit
+			v.PreferredVia = preferred.path.via
+			v.LatencyMS = preferred.route.latency.Milliseconds()
+			v.PreferredStale = preferred.stale
+			if !preferred.route.checked.IsZero() {
+				v.PreferredCheckedAt = preferred.route.checked.UTC().Format(time.RFC3339)
+			}
+		}
+		if c := g.inputCounters[listenerKey{kindBalancer, b.ID}]; c != nil {
+			v.Connections = c.n.Load()
+		}
+		if c := g.balancerRetries[b.ID]; c != nil {
+			v.RetriesTotal = c.n.Load()
+		}
+		if c := g.balancerFailed[b.ID]; c != nil {
+			v.FailedTotal = c.n.Load()
+		}
+		s.Balancers = append(s.Balancers, v)
+	}
+	slices.SortFunc(s.Balancers, func(a, b balancerView) int {
+		if a.ListenPort != b.ListenPort {
+			return int(a.ListenPort) - int(b.ListenPort)
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
 	return s
 }
 
@@ -80,6 +149,28 @@ func jsonError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+func writeChangeError(w http.ResponseWriter, err error) {
+	code := http.StatusBadRequest
+	if errors.Is(err, errUnknownNode) || errors.Is(err, errUnknownBalancer) {
+		code = http.StatusNotFound
+	}
+	var storage *storageError
+	if errors.As(err, &storage) {
+		code = http.StatusInternalServerError
+	}
+	jsonError(w, code, err.Error())
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(dst) != nil || decoder.Decode(new(any)) != io.EOF {
+		jsonError(w, http.StatusBadRequest, "Неверный формат полей")
+		return false
+	}
+	return true
 }
 
 func (g *gateway) mutate(w http.ResponseWriter, r *http.Request) {
@@ -90,20 +181,66 @@ func (g *gateway) mutate(w http.ResponseWriter, r *http.Request) {
 	}
 	var input *nodeInput
 	if r.Method != http.MethodDelete {
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(&input) != nil || input == nil || decoder.Decode(new(any)) != io.EOF {
-			jsonError(w, http.StatusBadRequest, "Неверный формат полей узла")
+		var v nodeInput
+		if !decodeBody(w, r, &v) {
 			return
 		}
+		input = &v
 		input.Name = strings.TrimSpace(input.Name)
 	}
 	if err := g.change(r.PathValue("id"), input); err != nil {
-		code := http.StatusBadRequest
-		if errors.Is(err, errUnknownNode) {
-			code = http.StatusNotFound
+		writeChangeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type balancerInput struct {
+	Name       string          `json:"name"`
+	ListenPort uint16          `json:"listen_port"`
+	Policy     json.RawMessage `json:"policy"`
+}
+
+func parseBalancerPolicy(raw json.RawMessage, allowDefault bool) (string, error) {
+	if len(raw) == 0 {
+		if allowDefault {
+			return "fastest", nil
 		}
-		jsonError(w, code, err.Error())
+		return "", errors.New("укажите политику балансировщика")
+	}
+	var policy string
+	if json.Unmarshal(raw, &policy) != nil || policy != "fastest" {
+		return "", errors.New("неизвестная политика балансировщика: допустим только fastest")
+	}
+	return policy, nil
+}
+
+func (g *gateway) mutateBalancer(w http.ResponseWriter, r *http.Request) {
+	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if r.Header.Get("X-Relay") != "1" || media != "application/json" {
+		jsonError(w, http.StatusForbidden, "Требуются X-Relay: 1 и application/json")
+		return
+	}
+	if r.Method == http.MethodDelete {
+		if err := g.changeBalancer(r.PathValue("id"), "", 0, "", true); err != nil {
+			writeChangeError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var input balancerInput
+	if !decodeBody(w, r, &input) {
+		return
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	policy, err := parseBalancerPolicy(input.Policy, r.Method == http.MethodPost)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := g.changeBalancer(r.PathValue("id"), input.Name, input.ListenPort, policy, false); err != nil {
+		writeChangeError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -165,6 +302,9 @@ func (g *gateway) handler() http.Handler {
 	mux.HandleFunc("POST /api/nodes", g.mutate)
 	mux.HandleFunc("PUT /api/nodes/{id}", g.mutate)
 	mux.HandleFunc("DELETE /api/nodes/{id}", g.mutate)
+	mux.HandleFunc("POST /api/balancers", g.mutateBalancer)
+	mux.HandleFunc("PUT /api/balancers/{id}", g.mutateBalancer)
+	mux.HandleFunc("DELETE /api/balancers/{id}", g.mutateBalancer)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

@@ -72,7 +72,7 @@ main { padding: 28px 0 40px; display: grid; gap: 18px; grid-template-columns: mi
 .totals { display: grid; grid-template-columns: repeat(5, 1fr); padding: 19px 0; }
 .totals div { position: relative; padding-left: clamp(68px, 6vw, 94px); --offset: clamp(14px, 1.8vw, 32px); }
 .totals div + div { border-left: 1px solid var(--line); }
-.direct { --tone: var(--green); --wash: #e2f7ef; }
+.direct, .ready { --tone: var(--green); --wash: #e2f7ef; }
 .relay { --tone: var(--blue); --wash: #e9f0ff; }
 .no_route { --tone: var(--red); --wash: #ffebee; }
 .active { --tone: #7653c0; --wash: #f1ecff; }
@@ -135,6 +135,13 @@ tbody tr:hover > * { background: #fafcff; }
 .log li:not(.empty) { display: grid; align-items: center; gap: 14px; padding-block: 10px; font-size: 13px; }
 #connections li { grid-template-columns: minmax(0, 3fr) minmax(0, 4fr) minmax(36px, auto); font-weight: 550; }
 #connections strong { font-weight: 650; text-align: right; }
+#connections small { display: block; margin-top: 2px; font-weight: 400; }
+.balancers-table td, .balancers-table th { vertical-align: middle; }
+.balancers-table td:nth-child(6), .balancers-table th:nth-child(6) { text-align: left; min-width: 185px; }
+.balancers-table td small { display: block; margin-top: 2px; }
+.balancers-table .stale-note { color: #9a5900; font-size: 11px; font-weight: 600; }
+.balancers-table .missing { display: inline; }
+.balancers-table td:nth-child(4) { border-left: 0; }
 progress { appearance: none; width: 100%; height: 6px; border: 0; border-radius: 6px; overflow: hidden; background: #edf1f8; }
 progress::-webkit-progress-bar { background: #edf1f8; }
 progress::-webkit-progress-value { background: #5482ee; border-radius: 6px; }

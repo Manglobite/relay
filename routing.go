@@ -54,10 +54,12 @@ func (h *health) record(now time.Time, latency time.Duration, problem string, cf
 type route struct {
 	path
 	health
-	dial      dialFunc
-	busy      bool
-	lastStart time.Time
-	urgent    bool
+	dial               dialFunc
+	busy               bool
+	lastStart          time.Time
+	urgent             bool
+	deprioritizedUntil time.Time
+	lastClientErrorAt  time.Time
 }
 
 type routes map[path]*route
@@ -199,23 +201,37 @@ func (g *gateway) monitor() {
 	}
 }
 
+func (g *gateway) probeInterval(p path, r *route) time.Duration {
+	active := g.active[p.exit]
+	interval := g.cfg.standby
+	if active.exit == "" {
+		interval = g.cfg.retry
+	} else if p.via == "" || active == p || r.recovering || r.failures > 0 {
+		interval = g.cfg.interval
+	}
+	return interval
+}
+
+func (g *gateway) routeStale(r *route, now time.Time) bool {
+	if r == nil || r.checked.IsZero() {
+		return true
+	}
+	interval := g.probeInterval(r.path, r)
+	threshold := max(3*interval, 3*g.cfg.timeout)
+	return now.Sub(r.checked) > threshold
+}
+
 // Use a single bounded scheduler rather than a goroutine per possible route.
 func (g *gateway) schedule(now time.Time) {
 	if g.running >= parallelChecks || g.ctx.Err() != nil {
 		return
 	}
 	var due []*route
-	for p, r := range g.routes {
+	for _, r := range g.routes {
 		if r.busy {
 			continue
 		}
-		active := g.active[p.exit]
-		interval := g.cfg.standby
-		if active.exit == "" {
-			interval = g.cfg.retry
-		} else if p.via == "" || active == p || r.recovering || r.failures > 0 {
-			interval = g.cfg.interval
-		}
+		interval := g.probeInterval(r.path, r)
 		if r.urgent {
 			interval = min(interval, time.Second)
 		}
@@ -256,9 +272,13 @@ func (g *gateway) check(parent context.Context, r *route) {
 		return
 	}
 	r.busy = false
+	if problem == "" && start.After(r.lastClientErrorAt) {
+		r.deprioritizedUntil = time.Time{}
+	}
 	r.record(now, now.Sub(start), problem, g.cfg)
 	if problem != "" && g.active[r.exit] == r.path && r.failures == 1 {
 		g.expedite(r.exit)
 	}
 	g.selectRoutes()
+	g.updateBalancerStatuses(now, false)
 }
