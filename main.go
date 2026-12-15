@@ -31,12 +31,22 @@ func localIP(ip netip.Addr) bool {
 	return ip.IsLoopback() || ip.IsPrivate()
 }
 
+func envDefault(name, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		return value
+	}
+	return fallback
+}
+
 func run() error {
 	var cfg settings
-	webAddr := flag.String("web", "127.0.0.1:29000", "Web UI без авторизации: loopback или частный IP:порт")
-	dbName := flag.String("db", "data/relay.db", "файл SQLite")
+	bindIP := envDefault("RELAY_BIND_IP", "127.0.0.1")
+	webDefault := net.JoinHostPort(bindIP, envDefault("RELAY_WEB_PORT", "29000"))
+	dbDefault := envDefault("RELAY_DB", "data/relay.db")
+	webAddr := flag.String("web", webDefault, "Web UI без авторизации: loopback или частный IP:порт (env RELAY_BIND_IP, RELAY_WEB_PORT)")
+	dbName := flag.String("db", dbDefault, "файл SQLite (env RELAY_DB)")
 	probeURLs := flag.String("probe-urls", "https://www.gstatic.com/generate_204,https://cp.cloudflare.com/generate_204", "HTTPS-адреса проверок (204) через запятую")
-	flag.StringVar(&cfg.listenHost, "socks-host", "127.0.0.1", "IP для SOCKS5, без авторизации")
+	flag.StringVar(&cfg.listenHost, "socks-host", bindIP, "IP для SOCKS5, без авторизации (env RELAY_BIND_IP)")
 	flag.DurationVar(&cfg.interval, "interval", 5*time.Second, "интервал прямых и активных проверок")
 	flag.DurationVar(&cfg.standby, "standby", 30*time.Second, "интервал проверки резервов")
 	flag.DurationVar(&cfg.retry, "retry", 5*time.Second, "интервал поиска при NO_ROUTE")
@@ -46,14 +56,14 @@ func run() error {
 	flag.Parse()
 	addr, err := netip.ParseAddrPort(*webAddr)
 	if err != nil || !localIP(addr.Addr()) {
-		return errors.New("-web: укажите loopback или частный IP:порт")
+		return errors.New("-web (RELAY_BIND_IP/RELAY_WEB_PORT): укажите loopback или частный IP:порт")
 	}
 	if addr.Addr().IsPrivate() {
 		log.Print("Внимание: Web UI и API доступны по HTTP без пароля. Ограничьте доступ к порту доверенными устройствами.")
 	}
 	host, err := netip.ParseAddr(cfg.listenHost)
 	if err != nil || !localIP(host) {
-		return errors.New("-socks-host должен быть loopback или частным IP")
+		return errors.New("-socks-host (RELAY_BIND_IP) должен быть loopback или частным IP")
 	}
 	if cfg.fall < 1 || cfg.rise < 1 || min(cfg.interval, cfg.standby, cfg.retry, cfg.timeout) < 250*time.Millisecond {
 		return errors.New("пороги должны быть положительными, интервалы не менее 250ms")

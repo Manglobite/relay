@@ -94,9 +94,9 @@ ExecStart=/usr/local/bin/relay -db /var/lib/relay/relay.db -web 192.168.1.50:290
 
 | Флаг | По умолчанию | Назначение |
 |---|---|---|
-| `-web` | `127.0.0.1:29000` | HTTP UI и API, loopback или конкретный частный IP:порт |
-| `-socks-host` | `127.0.0.1` | IP для всех входов SOCKS; допускается конкретный частный IP |
-| `-db` | `data/relay.db` | Путь относительно рабочего каталога или абсолютный |
+| `-web` | `127.0.0.1:29000` | HTTP UI и API, loopback или конкретный частный IP:порт; по умолчанию из `RELAY_BIND_IP` и `RELAY_WEB_PORT` |
+| `-socks-host` | `127.0.0.1` | IP для всех входов SOCKS; по умолчанию из `RELAY_BIND_IP`, допускается конкретный частный IP |
+| `-db` | `data/relay.db` | Путь относительно рабочего каталога или абсолютный; по умолчанию из `RELAY_DB` |
 | `-interval` | `5s` | Прямые, активные и восстанавливающиеся маршруты |
 | `-standby` | `30s` | Исправные резервные пути |
 | `-retry` | `5s` | Поиск при `NO_ROUTE` |
@@ -116,13 +116,62 @@ ExecStart=/usr/local/bin/relay -db /var/lib/relay/relay.db -web 192.168.1.50:290
 
 ```sh
 sudo install -m 0755 bin/relay /usr/local/bin/relay
-sudo install -m 0644 relay.service /etc/systemd/system/relay.service
+sudo install -m 0644 CI/relay.service /etc/systemd/system/relay.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now relay.service
 journalctl -u relay.service -f
 ```
 
 Юнит использует `DynamicUser=yes` и **отдельную** БД `/var/lib/relay/relay.db`. Ручная БД из `data/` автоматически не переносится. Для постоянной работы удобнее добавлять узлы сразу в экземпляр под systemd. Не запускайте два процесса на одних и тех же портах.
+
+## Docker
+
+Для Linux и Docker Compose v2. Контейнер использует **host network**, потому что SOCKS-порты узлов и балансировщиков создаются динамически; публиковать фиксированный диапазон портов bridge-сети было бы недостаточно.
+
+Все файлы развёртывания находятся в каталоге `CI/`: Dockerfile, compose-файл, пример env и systemd unit.
+
+```sh
+cp CI/.env.example CI/.env
+# Отредактируйте RELAY_BIND_IP: 127.0.0.1 — только хост, 192.168.1.62 — LAN.
+make docker-up
+```
+
+Откройте панель на `http://<RELAY_BIND_IP>:<RELAY_WEB_PORT>` — по умолчанию `http://127.0.0.1:29000`. Управление:
+
+```sh
+make docker-logs       # docker compose -f CI/compose.yaml logs -f relay
+make docker-down       # остановить и удалить контейнер
+docker compose -f CI/compose.yaml restart relay
+```
+
+### Переменные окружения
+
+| Переменная | По умолчанию | Назначение |
+|---|---|---|
+| `RELAY_BIND_IP` | `127.0.0.1` | IP, на котором слушают Web UI и все SOCKS-порты: loopback или частный IP интерфейса хоста |
+| `RELAY_WEB_PORT` | `29000` | Порт Web UI и HTTP API |
+| `RELAY_DB` | `data/relay.db`, в Docker `/data/relay.db` | Путь к SQLite |
+| `TZ` | `UTC` | Часовой пояс журналов контейнера |
+
+`RELAY_BIND_IP=0.0.0.0` и публичные IP не принимаются. Для LAN укажите конкретный частный адрес хоста, например `192.168.1.62`; при необходимости ограничьте порты панели и SOCKS на firewall. SOCKS-порты узлов и балансировщиков задаются в панели и слушают тот же `RELAY_BIND_IP`. При `127.0.0.1` доступ из LAN к ним невозможен.
+
+Данные хранятся в именованном томе `relay-data`. Резервная копия запущенного контейнера:
+
+```sh
+docker compose -f CI/compose.yaml exec relay tar czf - -C /data . > relay-data.tgz
+```
+
+Для bind-mount существующего каталога `./data` добавьте в `CI/compose.yaml`:
+
+```yaml
+services:
+  relay:
+    user: "1000:1000"   # замените на `id -u`:`id -g` пользователя хоста
+    volumes:
+      - ./data:/data
+```
+
+Каталог `./data` должен принадлежать этому пользователю. После смены источника БД остановите контейнер и проверьте, что в нём нет второго экземпляра Relay на тех же портах. Файл БД содержит секреты доступа и должен иметь права `0600`.
 
 ## Проверки и проектная документация
 

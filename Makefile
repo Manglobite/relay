@@ -1,6 +1,6 @@
 GOFLAGS := -tags with_utls
 
-.PHONY: build run test race vet
+.PHONY: build run test race vet docker-build docker-up docker-down docker-logs
 build:
 	CGO_ENABLED=0 go build $(GOFLAGS) -trimpath -o bin/relay .
 
@@ -17,3 +17,15 @@ race:
 
 vet:
 	go vet $(GOFLAGS) ./...
+
+docker-build:
+	docker build -f CI/Dockerfile -t relay:local .
+
+docker-up:
+	docker compose -f CI/compose.yaml up -d --build
+
+docker-down:
+	docker compose -f CI/compose.yaml down
+
+docker-logs:
+	docker compose -f CI/compose.yaml logs -f relay

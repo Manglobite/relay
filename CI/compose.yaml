@@ -1,0 +1,29 @@
+name: relay
+
+services:
+  relay:
+    build:
+      context: ..
+      dockerfile: CI/Dockerfile
+    image: relay:local
+    container_name: relay
+    restart: unless-stopped
+    # Linux only. SOCKS-порты узлов создаются динамически, поэтому host
+    # network проще и надёжнее, чем публикация диапазона портов bridge-сети.
+    network_mode: host
+    environment:
+      RELAY_BIND_IP: ${RELAY_BIND_IP:-127.0.0.1}
+      RELAY_WEB_PORT: ${RELAY_WEB_PORT:-29000}
+      RELAY_DB: /data/relay.db
+      TZ: ${TZ:-UTC}
+    volumes:
+      - relay-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 10s
+
+volumes:
+  relay-data:
