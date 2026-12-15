@@ -615,6 +615,7 @@ $('add').onclick = () => openEditor();
 $('add-balancer').onclick = () => openBalancerEditor();
 $('balancer-listen-port').oninput = updateBalancerHint;
 $('refresh-state').onclick = refresh;
+if (window.relayTheme) $('theme-toggle').onclick = window.relayTheme.cycle;
 refresh();
 if ('EventSource' in window) {
   const stream = new EventSource('/api/events');

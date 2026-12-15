@@ -71,7 +71,7 @@ func TestWebAndLocalAccess(t *testing.T) {
 	srv := httptest.NewServer(g.handler())
 	defer srv.Close()
 	client := &http.Client{Timeout: 3 * time.Second}
-	for _, path := range []string{"/", "/app.js", "/style.css", "/api/state", "/api/events"} {
+	for _, path := range []string{"/", "/app.js", "/style.css", "/theme.js", "/api/state", "/api/events"} {
 		r, err := client.Get(srv.URL + path)
 		if err != nil {
 			t.Fatal(err)
