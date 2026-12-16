@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="800" height="260" viewBox="0 0 800 260" role="img" aria-labelledby="title desc" lang="ru">
+  <title id="title">sticky-fastest: привязка IP к выходу на одном порту</title>
+  <desc id="desc">Для IP 192.0.2.7 выбран FIN. Даже когда GER становится быстрее, клиент остаётся на FIN. При потере DIRECT к FIN следующий CONNECT закрепляет GER. Восстановление FIN не меняет новую привязку.</desc>
+  <style>
+    text { font: 17px system-ui, sans-serif; fill: #b6c6dc }
+    .name { font-weight: 650; font-size: 20px; fill: #f0f6ff }
+    .code { font: bold 17px monospace; fill: currentColor }
+    .wire, .packet { fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round }
+    .idle { color: #485c76; stroke-dasharray: .7 1.1; stroke-width: 2 }
+    .packet { display: none; stroke: #fff; stroke-width: 9; stroke-dasharray: .1 101 }
+    .stage { opacity: 0 }
+    .s1 { opacity: 1 }
+    /* Four CONNECTs from one IP. Each loop starts with an empty binding table. */
+    @media (prefers-reduced-motion: no-preference) {
+      .stage { animation: scene 16s steps(1) infinite }
+      .s2 { animation-delay: -12s }
+      .s3 { animation-delay: -8s }
+      .s4 { animation-delay: -4s }
+      .packet { display: inline; animation: send 4s linear infinite }
+    }
+    @keyframes scene { 0%, 100% { opacity: 1 } 25% { opacity: 0 } }
+    @keyframes send { 0%, 8% { stroke-dashoffset: 0 } 88%, 100% { stroke-dashoffset: -100 } }
+  </style>
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="#253449"/></pattern>
+    <path id="fin" pathLength="100" d="M78 158H304C358 158 346 109 400 109H590C644 109 632 158 686 158H720"/>
+    <path id="ger" pathLength="100" d="M78 158H304C358 158 346 207 400 207H590C644 207 632 158 686 158H720"/>
+    <g id="bound" class="wire">
+      <rect x="412" y="76" width="166" height="66" rx="13" fill="#12332a" stroke-width="2"/>
+      <path d="M392 103l6 6-6 6M591 103l6 6-6 6"/>
+      <rect x="431" y="106" width="16" height="13" rx="3" stroke-width="2"/><path d="M434 106v-4a5 5 0 0 1 10 0v4" stroke-width="2"/>
+    </g>
+    <g id="to-fin">
+      <use xlink:href="#fin" class="wire"/><use xlink:href="#fin" class="packet"/>
+      <use xlink:href="#bound"/>
+    </g>
+    <g id="to-ger">
+      <use xlink:href="#ger" class="wire"/><use xlink:href="#ger" class="packet"/>
+      <use xlink:href="#bound" y="98"/>
+    </g>
+  </defs>
+  <rect width="800" height="260" rx="16" fill="#101926"/>
+  <rect y="59" width="800" height="190" fill="url(#grid)"/>
+  <path d="M0 58H800M201 16V42" stroke="#304157"/>
+  <g class="wire" color="#89b4ff"><path d="M38 43V31"/><circle cx="38" cy="23" r="8"/></g>
+  <text x="56" y="35" class="name" style="font-size:17px">sticky-fastest</text>
+  <path d="M684 29h14m12 0h14m12 0h14m12 0h14" stroke="#3b506b" stroke-width="5" stroke-linecap="round"/>
+  <g class="wire idle"><use xlink:href="#fin"/><use xlink:href="#ger"/></g>
+  <g fill="#18273c" stroke="#486283" stroke-width="1.5">
+    <rect x="412" y="76" width="166" height="66" rx="13"/><rect x="412" y="174" width="166" height="66" rx="13"/>
+  </g>
+  <g color="#46deb0">
+    <g class="stage s1">
+      <text x="222" y="35" class="code">IP → FIN</text><text x="334" y="35">Первый CONNECT с этого IP</text>
+      <path d="M684 29h14" class="wire"/><use xlink:href="#to-fin"/>
+      <text x="495" y="130" text-anchor="middle">32 мс</text><text x="495" y="228" text-anchor="middle">58 мс</text>
+    </g>
+    <g class="stage s2">
+      <text x="222" y="35" class="code">IP → FIN</text><text x="334" y="35">GER быстрее, но IP уже привязан</text>
+      <path d="M710 29h14" class="wire"/><use xlink:href="#to-fin"/>
+      <text x="495" y="130" text-anchor="middle">32 мс</text><text x="495" y="228" text-anchor="middle">24 мс</text>
+    </g>
+    <g class="stage s3">
+      <text x="222" y="35" class="code">IP → GER</text><text x="334" y="35">Нет DIRECT к FIN · новый выход</text>
+      <path d="M736 29h14" class="wire"/><use xlink:href="#to-ger"/>
+      <text x="495" y="130" text-anchor="middle" style="fill:#ff8592">нет DIRECT</text><text x="495" y="228" text-anchor="middle">24 мс</text>
+    </g>
+    <g class="stage s4">
+      <text x="222" y="35" class="code">IP → GER</text><text x="334" y="35">FIN вернулся, привязка осталась</text>
+      <path d="M762 29h14" class="wire"/><use xlink:href="#to-ger"/>
+      <text x="495" y="130" text-anchor="middle">18 мс</text><text x="495" y="228" text-anchor="middle">24 мс</text>
+    </g>
+    <path d="M145 152l6 6-6 6" class="wire"/>
+  </g>
+  <g fill="#18273c" stroke="#486283" stroke-width="1.5">
+    <circle cx="78" cy="158" r="31"/><circle cx="720" cy="158" r="31"/>
+    <rect x="168" y="123" width="136" height="70" rx="13" fill="#1d2b4a" stroke="#7aa2ff"/>
+  </g>
+  <g fill="none" stroke="#b4d2ff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <rect x="62" y="145" width="32" height="21" rx="3"/><path d="M78 166v6m-9 0h18"/>
+    <circle cx="720" cy="158" r="17"/><ellipse cx="720" cy="158" rx="7" ry="17"/><path d="M703 158h34"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="78" y="217">192.0.2.7</text><text x="720" y="217">Сайт</text>
+    <text x="236" y="154" class="name">Relay</text><text x="236" y="178" class="code" color="#a6c5ff">:29101</text>
+    <text x="495" y="106" class="name">FIN</text><text x="495" y="204" class="name">GER</text>
+  </g>
+</svg>

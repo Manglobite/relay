@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="800" height="260" viewBox="0 0 800 260" role="img" aria-labelledby="title desc" lang="ru">
+  <title id="title">Порт узла: выход всегда FIN</title>
+  <desc id="desc">Relay подключается к FIN напрямую. При отказе прямого пути Relay идёт через GER к FIN. Если оба пути недоступны, подключение отклоняется. После восстановления снова используется прямой путь.</desc>
+  <style>
+    text { font: 17px system-ui, sans-serif; fill: #b6c6dc }
+    .name { font-weight: 650; font-size: 20px; fill: #f0f6ff }
+    .code { font: bold 17px monospace; fill: currentColor }
+    .wire, .packet { fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round }
+    .idle { color: #485c76; stroke-dasharray: .7 1.1; stroke-width: 2 }
+    .packet { display: none; stroke: #fff; stroke-width: 9; stroke-dasharray: .1 101 }
+    .stage { opacity: 0 }
+    .s1 { opacity: 1 }
+    /* Four independent CONNECTs. Without motion the DIRECT route stays visible. */
+    @media (prefers-reduced-motion: no-preference) {
+      .stage { animation: scene 16s steps(1) infinite }
+      .s2 { animation-delay: -12s }
+      .s3 { animation-delay: -8s }
+      .s4 { animation-delay: -4s }
+      .packet { display: inline; animation: send 4s linear infinite }
+    }
+    @keyframes scene { 0%, 100% { opacity: 1 } 25% { opacity: 0 } }
+    @keyframes send { 0%, 8% { stroke-dashoffset: 0 } 88%, 100% { stroke-dashoffset: -100 } }
+  </style>
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="#253449"/></pattern>
+    <path id="direct" pathLength="100" d="M78 124H720"/>
+    <path id="via" pathLength="100" d="M78 124H236V185Q236 207 258 207H520Q542 207 542 185V124H720"/>
+    <g id="blocked" stroke="#ff8592" stroke-width="2.5" stroke-linecap="round">
+      <circle r="13" fill="#3c1a29"/><path d="M-4-4L4 4M4-4L-4 4"/>
+    </g>
+    <g id="active" class="wire"><path d="M145 118l6 6-6 6M663 118l6 6-6 6"/><rect x="475" y="89" width="134" height="70" rx="13" fill="#12332a" stroke-width="2"/></g>
+    <g id="straight" class="wire">
+      <use xlink:href="#direct"/><use xlink:href="#direct" class="packet"/>
+      <path d="M421 118l6 6-6 6"/><use xlink:href="#active"/>
+    </g>
+  </defs>
+  <rect width="800" height="260" rx="16" fill="#101926"/>
+  <rect y="59" width="800" height="190" fill="url(#grid)"/>
+  <path d="M0 58H800M201 16V42" stroke="#304157"/>
+  <g fill="none" stroke="#89b4ff" stroke-width="2.5">
+    <path d="M29 29H47M29 29L39 40H47"/><circle cx="26" cy="29" r="3"/><circle cx="50" cy="29" r="3"/><circle cx="50" cy="40" r="3"/>
+  </g>
+  <text x="66" y="36" class="name">Порт узла</text>
+  <path d="M684 29h14m12 0h14m12 0h14m12 0h14" stroke="#3b506b" stroke-width="5" stroke-linecap="round"/>
+  <g class="wire idle"><use xlink:href="#direct"/><use xlink:href="#via"/></g>
+  <rect x="322" y="179" width="134" height="56" rx="12" fill="#18273c" stroke="#486283"/>
+  <g class="stage s1" color="#46deb0">
+    <text x="222" y="35" class="code">DIRECT</text><text x="334" y="35">FIN доступен напрямую</text>
+    <path d="M684 29h14" class="wire"/><use xlink:href="#straight"/>
+  </g>
+  <g class="stage s2" color="#46deb0">
+    <text x="222" y="35" class="code">RELAY</text><text x="334" y="35">Через GER к тому же FIN</text>
+    <path d="M710 29h14" class="wire"/><use xlink:href="#blocked" x="389" y="124"/>
+    <use xlink:href="#via" class="wire"/><use xlink:href="#via" class="packet"/>
+    <path d="M295 201l6 6-6 6M536 178l6-6 6 6" class="wire"/><use xlink:href="#active"/>
+    <rect x="322" y="179" width="134" height="56" rx="12" fill="#2a2246" stroke="#b69cff" stroke-width="2"/>
+  </g>
+  <g class="stage s3" color="#ff8592">
+    <text x="222" y="35" class="code">NO_ROUTE</text><text x="334" y="35">Нет пути к FIN · отказ 0x03</text>
+    <path d="M736 29h14M78 124H236" class="wire"/>
+    <use xlink:href="#blocked" x="389" y="124"/><use xlink:href="#blocked" x="280" y="207"/>
+    <rect x="475" y="89" width="134" height="70" rx="13" fill="#361f2c" stroke="currentColor"/>
+  </g>
+  <g class="stage s4" color="#46deb0">
+    <text x="222" y="35" class="code">DIRECT</text><text x="334" y="35">Прямой путь восстановлен</text>
+    <path d="M762 29h14" class="wire"/><use xlink:href="#straight"/>
+  </g>
+  <g fill="#18273c" stroke="#486283" stroke-width="1.5">
+    <circle cx="78" cy="124" r="31"/><circle cx="720" cy="124" r="31"/>
+    <rect x="168" y="89" width="136" height="70" rx="13" fill="#1d2b4a" stroke="#7aa2ff"/>
+  </g>
+  <g fill="none" stroke="#b4d2ff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <rect x="62" y="111" width="32" height="21" rx="3"/><path d="M78 132v6m-9 0h18"/>
+    <circle cx="720" cy="124" r="17"/><ellipse cx="720" cy="124" rx="7" ry="17"/><path d="M703 124h34"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="78" y="183">Клиент</text><text x="720" y="183">Сайт</text>
+    <text x="236" y="120" class="name">Relay</text><text x="236" y="144" class="code" color="#a6c5ff">:29084</text>
+    <text x="542" y="120" class="name">FIN</text><text x="542" y="144">выход</text>
+    <text x="389" y="213" style="fill:#cdbaff">GER · релей</text>
+  </g>
+</svg>
